@@ -1,0 +1,172 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-VirusClassic) */
+#pragma once
+
+#include "PluginProcessor.h"
+#include "ui/VirusClassicLook.h"
+
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace virusclassic::ui {
+
+class VirusClassicPanel final : public juce::Component,
+                                public juce::SettableTooltipClient,
+                                private juce::Timer {
+public:
+    enum class DrawerMode : uint8_t {
+        None = 0,
+        DeepEdit = 1,
+        Silicon = 2
+    };
+
+    struct Callbacks {
+        std::function<void()> onOpenBrowser;
+        std::function<void()> onOpenSettings;
+        std::function<void()> onLoadRomFile;
+        std::function<void()> onLoadRomPair;
+        std::function<void()> onImportSyx;
+        std::function<void()> onExportSyx;
+        std::function<void()> onLayoutChanged;
+    };
+
+    VirusClassicPanel(OpenAMVirusClassicProcessor& processor, Callbacks cb);
+    ~VirusClassicPanel() override;
+
+    int desiredLogicalHeight() const noexcept;
+    void setDrawerMode(DrawerMode mode);
+    DrawerMode drawerMode() const noexcept { return drawerMode_; }
+    void setDeepEditTab(int tabIdx);
+    void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
+    void setReducedMotion(bool reduced) noexcept { reducedMotion_ = reduced; }
+
+    // Unified right-click / Alt-click 3-item menu ("Lock Param", "CC Assignment", "Value")
+    static bool isMenuTrigger(const juce::MouseEvent& e) noexcept {
+        return e.mods.isPopupMenu() || e.mods.isAltDown();
+    }
+    juce::PopupMenu buildParamContextMenu(const juce::String& paramId, std::vector<float>& outValues);
+    void showParamContextMenu(const juce::String& paramId, juce::Point<int> screenPos);
+
+    // Performance input sync & teardown release
+    bool syncQwertyKeys(const std::function<bool(int)>& isKeyDown, juce::ModifierKeys mods);
+    void releaseAllPerformanceInputs();
+
+    // Testable deterministic snapshot override & layout invariant verification
+    void setInjectedSnapshot(const OpenAMVirusClassicProcessor::UiSnapshot& snap);
+    void clearInjectedSnapshot();
+    void refreshFromProcessor();
+    std::vector<juce::String> verifyLayoutInvariants() const;
+
+    // Test seams for knob/wheel gestures
+    bool beginKnobDragForTest(int knobIdx);
+    void updateKnobDragForTest(float deltaY, bool fineShift);
+    void endKnobDragForTest();
+    void beginPitchDragForTest();
+    void updatePitchDragForTest(float normMinus1To1);
+    void endPitchDragForTest();
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+    void mouseDown(const juce::MouseEvent& e) override;
+    void mouseDrag(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent& e) override;
+    void mouseDoubleClick(const juce::MouseEvent& e) override;
+    void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void focusLost(FocusChangeType cause) override;
+
+private:
+    class StepButton;
+    class DeepParamSlider;
+    class DeepParamCombo;
+
+    struct DeepCard {
+        juce::String title;
+        juce::Rectangle<float> bounds;
+        std::vector<std::unique_ptr<juce::Component>> widgets;
+        std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> sliderAtts;
+        std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>> comboAtts;
+        std::vector<juce::String> captions;
+        std::vector<juce::Rectangle<float>> captionRects;
+    };
+
+    void timerCallback() override;
+    void ensureStaticCache(float physicalScale);
+    void paintTopBar(juce::Graphics& g);
+    void paintDrawer(juce::Graphics& g);
+    void paintSiliconInspector(juce::Graphics& g, juce::Rectangle<float> area);
+    void buildTopBarControls();
+    void rebuildDeepEditCards();
+    void showRomMenu();
+    void updateHover(juce::Point<float> pt);
+    void updateTopBarReadouts();
+    int hitTestKnob(juce::Point<float> pt) const noexcept;
+    int hitTestSwitch(juce::Point<float> pt) const noexcept;
+    float knobNormValue(int knobIdx) const noexcept;
+    void applyKnobNormValue(int knobIdx, float norm01);
+
+    OpenAMVirusClassicProcessor& processor_;
+    Callbacks cb_;
+    Fonts fonts_;
+    VirusClassicLookAndFeel laf_;
+
+    juce::Image staticCache_;
+    float cachedScale_ = 0.0f;
+
+    OpenAMVirusClassicProcessor::UiSnapshot snap_;
+    bool hasInjectedSnap_ = false;
+    DrawerMode drawerMode_ = DrawerMode::None;
+    int deepTab_ = 0;
+    bool scrollWheelEnabled_ = true;
+    bool reducedMotion_ = false;
+
+    // Top bar controls
+    juce::ComboBox bankBox_;
+    std::unique_ptr<StepButton> prevBtn_;
+    std::unique_ptr<StepButton> nextBtn_;
+    juce::TextButton patchBtn_;
+    juce::TextButton romBtn_{ "LOAD ROM" };
+    juce::TextButton importBtn_{ "IMP .SYX" };
+    juce::TextButton exportBtn_{ "SAVE .SYX" };
+    juce::TextButton abABtn_{ "A" };
+    juce::TextButton abBBtn_{ "B" };
+    juce::TextButton abCopyBtn_{ "A>B" };
+    juce::TextButton undoBtn_{ "UNDO" };
+    juce::TextButton redoBtn_{ "REDO" };
+    juce::TextButton deepBtn_{ "DEEP EDIT" };
+    juce::TextButton siliconBtn_{ "SILICON" };
+    juce::TextButton settingsBtn_{ "SETTINGS" };
+    juce::TextButton panicBtn_{ "PANIC" };
+    juce::Rectangle<float> meterRect_{ 1756.0f, 7.0f, 74.0f, 20.0f };
+
+    // Deep Edit drawer controls
+    std::array<juce::TextButton, 6> deepTabBtns_;
+    juce::TextButton randomBtn_{ "RANDOM" };
+    juce::TextButton initBtn_{ "INIT" };
+    std::vector<DeepCard> deepCards_;
+
+    // Interactive panel drag state
+    int hoverKnob_ = -1;
+    int hoverSwitch_ = -1;
+    int dragKnob_ = -1;
+    float dragKnobStartY_ = 0.0f;
+    float dragKnobStartNorm_ = 0.0f;
+    bool knobGestureOpen_ = false;
+    int pressedSwitch_ = -1;
+    bool draggingPitch_ = false;
+    bool draggingMod_ = false;
+    float wheelDragStartY_ = 0.0f;
+    float wheelDragStartVal_ = 0.0f;
+    int mouseKeyNote_ = -1;
+    std::array<bool, 128> qwertyHeld_{};
+    int toastTicks_ = 0;
+    juce::String lastToast_;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VirusClassicPanel)
+};
+
+} // namespace virusclassic::ui

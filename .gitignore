@@ -1,0 +1,11 @@
+build/
+build-*/
+dist/
+*.zip
+*.pkg
+*.DS_Store
+.vscode/
+.idea/
+pluginval/
+pluginval-log/
+OpenAM-VirusClassic-v*/
