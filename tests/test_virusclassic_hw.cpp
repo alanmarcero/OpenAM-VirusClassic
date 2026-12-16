@@ -1,0 +1,389 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-VirusClassic) */
+#include "hw/VirusClassicBoard.h"
+#include "hw/VirusClassicHwMap.h"
+#include "hw/VirusClassicRomLoader.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int gFailures = 0;
+
+void check(bool cond, const std::string& msg) {
+    if (!cond) {
+        std::cerr << "[FAIL] " << msg << "\n";
+        ++gFailures;
+        return;
+    }
+    std::cout << "[PASS] " << msg << "\n";
+}
+
+double measureDftPeakHz(const std::vector<float>& buf, int s0, int s1, double sr, double targetHz) {
+    const int n = s1 - s0;
+    if (n < 256 || s0 < 0 || s1 > static_cast<int>(buf.size()))
+        return 0.0;
+    constexpr double kTwoPi = 6.283185307179586476925286766559;
+    auto mag = [&](double f) {
+        double re = 0.0, im = 0.0;
+        const double w = kTwoPi * f / sr;
+        const double invN = kTwoPi / double(n - 1);
+        for (int i = 0; i < n; ++i) {
+            const double win = 0.5 * (1.0 - std::cos(invN * i));
+            const double x = double(buf[static_cast<size_t>(s0 + i)]) * win;
+            re += x * std::cos(w * i);
+            im -= x * std::sin(w * i);
+        }
+        return std::hypot(re, im);
+    };
+    double bestF = targetHz, bestM = -1.0;
+    for (double f = targetHz - 5.0; f <= targetHz + 5.0; f += 0.25) {
+        const double m = mag(f);
+        if (m > bestM) { bestM = m; bestF = f; }
+    }
+    const double center = bestF;
+    for (double f = center - 0.30; f <= center + 0.30; f += 0.005) {
+        const double m = mag(f);
+        if (m > bestM) { bestM = m; bestF = f; }
+    }
+    return bestF;
+}
+
+void sendProgramChange(virusclassic::VirusClassicBoard& board, uint8_t bank0to7, uint8_t prog0to127) {
+    const uint8_t msg[5] = { 0xB0u, 0x20u, bank0to7, 0xC0u, prog0to127 };
+    board.pushMidiMessage(msg, 5);
+}
+
+void testSiliconPrimitives() {
+    // 1. SAB 80C535 256-byte IRAM stack above 0x7F
+    virusclassic::Sab80c535 cpu;
+    static const uint8_t prog[] = {
+        0x75, 0x81, 0x7F, // MOV SP, #0x7F
+        0x12, 0x00, 0x08, // LCALL 0x0008
+        0x80, 0xFE,       // SJMP $
+        0x74, 0x5A,       // MOV A, #0x5A
+        0x22              // RET
+    };
+    cpu.setCodeBus([](uint16_t a) { return (a < sizeof(prog)) ? prog[a] : 0x00; });
+    for (int i = 0; i < 6; ++i) cpu.step();
+    check(cpu.ACC == 0x5Au && cpu.PC == 0x0006u && cpu.SP == 0x7Fu,
+          "SAB 80C535 256-byte IRAM stack (SP=0x7F -> 0x80/0x81) works");
+
+    // 2. DSP56362 unified SRAM, PFLUSHUN/DEBUG no-ops, and non-inverted TCPR PWM polarity
+    virusclassic::Dsp56362Virus dsp;
+    dsp.writeX(0x029000u, 0xABCDEFu);
+    check(dsp.readP(0x029000u) == 0xABCDEFu && dsp.readY(0x029000u) == 0xABCDEFu,
+          "DSP56362 unified 128K SRAM ($020000..$03FFFF) shared across P/X/Y");
+    dsp.hdi08.booting = false;
+    dsp.writeP(0x0100u, 0x000002u); // PFLUSHUN
+    dsp.writeP(0x0101u, 0x000200u); // DEBUG
+    dsp.pc = 0x0100u;
+    dsp.runInstructions(2);
+    check(dsp.unknownOpCount == 0 && dsp.pc == 0x0102u,
+          "DSP56362 PFLUSHUN (0x000002) and DEBUG (0x000200) execute cleanly");
+
+    dsp.timers[1].tcsr = 0x001277u;
+    dsp.timers[1].tcpr = 0xFFFFFFu;
+    check(dsp.getTimerPwmDuty(1) < 0.001f, "TCPR = 0xFFFFFF maps to 0% LED brightness");
+    dsp.timers[1].tcpr = 0xFFE000u;
+    check(dsp.getTimerPwmDuty(1) > 0.999f, "TCPR = 0xFFE000 maps to 100% LED brightness");
+}
+
+void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
+    virusclassic::VirusClassicRomImage rom;
+    check(virusclassic::VirusClassicRomLoader::loadBundledRom(rom) && rom.valid,
+          "Loaded bundled Virus Classic OS 4.90 Build 061 ROM");
+    if (!rom.valid)
+        return;
+
+    virusclassic::VirusClassicBoard board;
+    board.loadRom(rom);
+    const auto tBoot0 = std::chrono::steady_clock::now();
+    const bool booted = board.boot(12000);
+    const double bootWallMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tBoot0).count();
+    const auto tel = board.captureTelemetry();
+
+    std::cout << "[INFO] Boot=" << booted
+              << " wallMs=" << bootWallMs
+              << " mcuPC=0x" << std::hex << tel.mcuPc
+              << " dspPC=0x" << tel.dspPc
+              << " wordsFromHost=" << std::dec << board.dsp.hdi08.wordsFromHost
+              << " wordsToHost=" << board.dsp.hdi08.wordsToHost
+              << " dspInsns=" << tel.dspInsns
+              << " idleInsns=" << board.dsp.idleInsns
+              << " unknownOps=" << tel.unknownOps
+              << " numBanks=" << int(tel.numBanks) << "\n";
+    std::cout << "[INFO] LCD[0]: '" << tel.lcdLine0 << "' | LCD[1]: '" << tel.lcdLine1 << "'\n";
+
+    check(booted, "Virus Classic board cold-booted cleanly");
+    check(tel.unknownOps == 0, "Zero unknown DSP56362 opcodes executed");
+    check(std::string(tel.lcdLine0).find("A000") != std::string::npos ||
+          std::string(tel.lcdLine1).find("AutoBend") != std::string::npos ||
+          std::string(tel.lcdLine0).find("AutoBend") != std::string::npos,
+          "LCD cold-booted directly onto A000 AutoBendBC without interactive prompt");
+    check(tel.numBanks == 8, "1,024-patch mode enabled (iram[0x72] == 8)");
+
+    // Verify SRAM Bank A, Bank B, and Multi initialized cleanly without bank aliasing.
+    check(std::memcmp(board.nvram.data() + 0x10000 + 240, "AutoBendBC", 10) == 0,
+          "SRAM Bank A initialized with 'AutoBendBC'");
+    check(std::memcmp(board.nvram.data() + 0x18000 + 240, "AndromdaHS", 10) == 0,
+          "SRAM Bank B initialized with 'AndromdaHS' (no bank aliasing)");
+    check(std::memcmp(board.nvram.data() + 0x08000 + 4, "Sequencer ", 10) == 0,
+          "SRAM Multi initialized with 'Sequencer '");
+
+    // Clone cold-booted board cleanly via copyStateFrom() to verify fast instantiation (< 50 ms)
+    // and keep a reverb-free board for precision MasterVolume & A4 = 440.0 Hz tuning checks.
+    virusclassic::VirusClassicBoard cleanBoard;
+    const auto tc0 = std::chrono::steady_clock::now();
+    cleanBoard.copyStateFrom(board);
+    const double cloneMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0).count();
+    std::cout << "[INFO] copyStateFrom() wallMs=" << cloneMs << "\n";
+    check(cloneMs < 50.0 && cleanBoard.isBooted(), "copyStateFrom() clones booted board in < 50 ms");
+
+    // Benchmark 0-voice idle, 12-note lush chord on A000 AutoBendBC.
+    board.setHostSampleRate(48000.0);
+    board.setPotRaw(virusclassic::hw::kPotMasterVolume, 240);
+    board.runMs(40);
+    {
+        std::vector<float> tmpL(24000, 0.0f), tmpR(24000, 0.0f);
+        const uint64_t act0 = board.dsp.totalInsns, idl0 = board.dsp.idleInsns;
+        const auto ti0 = std::chrono::steady_clock::now();
+        board.renderHostBlock(tmpL.data(), tmpR.data(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 24000);
+        const double idleWall = std::chrono::duration<double>(std::chrono::steady_clock::now() - ti0).count();
+        const uint64_t dAct = board.dsp.totalInsns - act0, dIdl = board.dsp.idleInsns - idl0;
+        std::cout << "[INFO] Idle (0 voices) CPU=" << (idleWall / 0.5 * 100.0) << "% dspLoad="
+                  << (100.0 * double(dAct) / std::max(1.0, double(dAct + dIdl))) << "%\n";
+        check((idleWall / 0.5 * 100.0) < 25.0, "Idle single-core CPU stays well below real-time (< 25%)");
+    }
+
+    // Trigger a 12-note lush chord across 2 octaves on A000 AutoBendBC and benchmark real-time CPU load.
+    static constexpr uint8_t kChord[] = { 48, 52, 55, 59, 60, 64, 67, 71, 72, 76, 79, 83 };
+    for (uint8_t note : kChord) {
+        const uint8_t on[3] = { 0x90u, note, 108u };
+        board.pushMidiMessage(on, 3);
+    }
+
+    constexpr int kBenchSamples = 24000; // 0.50 s at 48 kHz
+    std::vector<float> o1L(kBenchSamples, 0.0f), o1R(kBenchSamples, 0.0f);
+    std::vector<float> o2L(kBenchSamples, 0.0f), o2R(kBenchSamples, 0.0f);
+    std::vector<float> o3L(kBenchSamples, 0.0f), o3R(kBenchSamples, 0.0f);
+    float minPwm1 = 2.0f, maxPwm1 = -1.0f;
+    float minPwm2 = 2.0f, maxPwm2 = -1.0f;
+
+    const uint64_t actC0 = board.dsp.totalInsns, idlC0 = board.dsp.idleInsns;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int off = 0; off < kBenchSamples; off += 256) {
+        const int n = std::min(256, kBenchSamples - off);
+        board.renderHostBlock(o1L.data() + off, o1R.data() + off,
+                              o2L.data() + off, o2R.data() + off,
+                              o3L.data() + off, o3R.data() + off,
+                              nullptr, nullptr, n);
+        const float p1 = board.dsp.getTimerPwmDuty(1);
+        const float p2 = board.dsp.getTimerPwmDuty(2);
+        minPwm1 = std::min(minPwm1, p1); maxPwm1 = std::max(maxPwm1, p1);
+        minPwm2 = std::min(minPwm2, p2); maxPwm2 = std::max(maxPwm2, p2);
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double wallSec = std::chrono::duration<double>(t1 - t0).count();
+    const double cpuPct = (wallSec / 0.5) * 100.0;
+    const uint64_t dActC = board.dsp.totalInsns - actC0, dIdlC = board.dsp.idleInsns - idlC0;
+
+    float peak = 0.0f;
+    bool finite = true;
+    for (size_t i = 0; i < o1L.size(); ++i) {
+        if (!std::isfinite(o1L[i]) || !std::isfinite(o1R[i])) finite = false;
+        peak = std::max(peak, std::max(std::abs(o1L[i]), std::abs(o1R[i])));
+    }
+    std::cout << "[INFO] 12-note chord peak=" << peak
+              << " LFO1_PWM=[" << minPwm1 << ".." << maxPwm1 << "]"
+              << " LFO2_PWM=[" << minPwm2 << ".." << maxPwm2 << "]"
+              << " CPU=" << cpuPct << "% (" << (wallSec * 1000.0) << " ms for 500 ms audio)"
+              << " dspLoad=" << (100.0 * double(dActC) / std::max(1.0, double(dActC + dIdlC))) << "%"
+              << " unknownOps=" << board.dsp.unknownOpCount << "\n";
+
+    check(finite && peak > 0.02f && peak <= 2.5f, "MIDI playback produces non-silent bounded audio");
+    check((maxPwm1 - minPwm1) > 0.01f || (maxPwm2 - minPwm2) > 0.01f,
+          "DSP56362 TCPR1/TCPR2 LFO Rate LED PWM updates dynamically");
+    check(board.dsp.unknownOpCount == 0, "Zero unknown opcodes during polyphonic DSP audio");
+
+    for (uint8_t note : kChord) {
+        const uint8_t offMsg[3] = { 0x80u, note, 0u };
+        board.pushMidiMessage(offMsg, 3);
+    }
+    board.runMs(150);
+
+    // Verify MasterVolume and Cutoff ADC pot mux mapping (P3.5/P3.4).
+    board.setPotRaw(virusclassic::hw::kPotCutoff1, 40);
+    board.runMs(40);
+    board.setPotRaw(virusclassic::hw::kPotCutoff1, 210);
+    board.runMs(60);
+    const auto potTel = board.captureTelemetry();
+    std::cout << "[INFO] After Cutoff pot turn LCD: '" << potTel.lcdLine0 << "' | '" << potTel.lcdLine1 << "'\n";
+    check(std::string(potTel.lcdLine0).find("Cutoff") != std::string::npos ||
+          std::string(potTel.lcdLine1).find("Cutoff") != std::string::npos,
+          "ADC pot mux maps pot 4 directly to Filter Cutoff");
+
+    // On the clean cloned board, select A127 (' - START -' init sawtooth) for MasterVolume & A4 = 440.0 Hz tests.
+    sendProgramChange(cleanBoard, 0, 127);
+    cleanBoard.runMs(200);
+    const uint8_t soloOsc1[] = {
+        0xB0u, 112u, 0u,  // Delay/Reverb Mode = Off
+        0xB0u, 113u, 0u,  // Delay/Reverb Send = 0
+        0xB0u, 33u, 0u,   // Osc Balance = full Osc 1
+        0xB0u, 34u, 0u,   // Sub Osc Volume = 0
+        0xB0u, 105u, 0u,  // Chorus Mix = 0
+        0xB0u, 40u, 127u  // Cutoff 1 open
+    };
+    cleanBoard.pushMidiMessage(soloOsc1, sizeof(soloOsc1));
+    cleanBoard.runMs(80);
+
+    // Verify MasterVolume pot changes output level cleanly (allowing 260 ms for 8051 ADC smoothing).
+    auto measureNotePeak = [&](uint8_t masterPot) {
+        cleanBoard.setPotRaw(virusclassic::hw::kPotMasterVolume, masterPot);
+        cleanBoard.runMs(260);
+        const uint8_t on[3] = { 0x90u, 60u, 100u };
+        const uint8_t off[3] = { 0x80u, 60u, 0u };
+        cleanBoard.pushMidiMessage(on, 3);
+        std::vector<float> l(4800, 0.0f), r(4800, 0.0f);
+        cleanBoard.renderHostBlock(l.data(), r.data(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 4800);
+        cleanBoard.pushMidiMessage(off, 3);
+        cleanBoard.runMs(80);
+        float pk = 0.0f;
+        for (size_t i = 0; i < l.size(); ++i) pk = std::max(pk, std::max(std::abs(l[i]), std::abs(r[i])));
+        return pk;
+    };
+    cleanBoard.setHostSampleRate(48000.0);
+    const float pkQuiet = measureNotePeak(64);
+    const float pkLoud  = measureNotePeak(240);
+    std::cout << "[INFO] MasterVolume pot peak: raw=64 -> " << pkQuiet << ", raw=240 -> " << pkLoud << "\n";
+    check(pkLoud > pkQuiet * 3.0f && pkLoud > 0.05f, "MasterVolume ADC pot scales output level");
+
+    // Verify resampler pitch tracking (< 0.25 cents across 44.1 / 48 / 96 kHz vs native 46,875 Hz) on a held A4,
+    // plus absolute A4 = 440.0 Hz within the genuine Virus Classic +/-3 cent per-voice analog slop.
+    const uint8_t a4On[3] = { 0x90u, 69u, 100u };
+    const uint8_t a4Off[3] = { 0x80u, 69u, 0u };
+    cleanBoard.setHostSampleRate(46875.0);
+    cleanBoard.pushMidiMessage(a4On, 3);
+    double refHz = 0.0;
+    for (double sr : { 46875.0, 44100.0, 48000.0, 96000.0 }) {
+        cleanBoard.setHostSampleRate(sr);
+        const int total = static_cast<int>(sr * 0.45);
+        std::vector<float> bufL(static_cast<size_t>(total), 0.0f);
+        std::vector<float> bufR(static_cast<size_t>(total), 0.0f);
+        cleanBoard.renderHostBlock(bufL.data(), bufR.data(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, total);
+        const double hz = measureDftPeakHz(bufL, static_cast<int>(sr * 0.08), static_cast<int>(sr * 0.42), sr, 440.0);
+        if (sr == 46875.0)
+            refHz = hz;
+        const double driftCents = (refHz > 10.0) ? (1200.0 * std::log2(hz / refHz)) : 9999.0;
+        const double absCents = 1200.0 * std::log2(hz / 440.0);
+        std::cout << "[INFO] A4 @ " << sr << " Hz: " << hz << " Hz (abs=" << absCents
+                  << " c, resamplerDrift=" << driftCents << " c)\n";
+        check(std::abs(driftCents) < 0.25, "Resampler pitch drift < 0.25 cents at " + std::to_string(int(sr)) + " Hz");
+        check(std::abs(absCents) < 4.0, "A4 absolute pitch within Virus analog tolerance at " + std::to_string(int(sr)) + " Hz");
+    }
+    cleanBoard.pushMidiMessage(a4Off, 3);
+    cleanBoard.runMs(60);
+
+    // Verify 24-voice polyphony + OS 4.90 features (Reverb, Pattern Delay, Phaser, Osc 3, LFO 3) via SysEx/CC stay finite & audible.
+    board.setHostSampleRate(48000.0);
+    const uint8_t fxOn[] = {
+        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x00u, 71u, 3u, 0xF7u, // Page B: Osc 3 = Saw
+        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x00u, 72u, 90u, 0xF7u, // Osc 3 Vol
+        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x00u, 85u, 64u, 0xF7u, // LFO 3 Rate
+        0xB0u, 112u, 2u,   // Delay/Reverb Mode = Reverb
+        0xB0u, 113u, 80u,  // Reverb Send
+        0xB0u, 114u, 90u,  // Reverb Decay Time
+        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x00u, 1u, 6u, 0xF7u,   // Phaser 6-stage
+        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x00u, 2u, 80u, 0xF7u   // Phaser Mix
+    };
+    board.pushMidiMessage(fxOn, sizeof(fxOn));
+    board.runMs(40);
+    board.setTurboMidi(true);
+    for (int i = 0; i < 24; ++i) {
+        const uint8_t on[3] = { 0x90u, static_cast<uint8_t>(36 + i * 2), 96u };
+        board.pushMidiMessage(on, 3);
+    }
+    board.setTurboMidi(false);
+    std::vector<float> s24L(12000, 0.0f), s24R(12000, 0.0f);
+    const auto ts0 = std::chrono::steady_clock::now();
+    board.renderHostBlock(s24L.data(), s24R.data(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 12000);
+    const double s24Cpu = std::chrono::duration<double>(std::chrono::steady_clock::now() - ts0).count() / 0.25 * 100.0;
+    float s24Pk = 0.0f;
+    bool s24Fin = true;
+    for (size_t i = 0; i < s24L.size(); ++i) {
+        if (!std::isfinite(s24L[i]) || !std::isfinite(s24R[i])) s24Fin = false;
+        s24Pk = std::max(s24Pk, std::max(std::abs(s24L[i]), std::abs(s24R[i])));
+    }
+    std::cout << "[INFO] 24-voice + Reverb/Phaser/Osc3/Lfo3 peak=" << s24Pk << " CPU=" << s24Cpu << "%\n";
+    check(s24Fin && s24Pk > 0.05f && s24Pk <= 2.5f, "24-voice + Reverb/Phaser/Osc3/Lfo3 renders cleanly");
+
+    if (sweepAll1024) {
+        std::cout << "\n=== Sweeping all 1,024 Single Presets (Banks A..H) ===\n";
+        board.setHostSampleRate(48000.0);
+        board.setTurboMidi(true);
+        int nonFiniteCount = 0;
+        int silentCount = 0;
+        std::vector<float> sL(1024, 0.0f), sR(1024, 0.0f);
+        for (uint8_t bank = 0; bank < 8; ++bank) {
+            for (uint8_t prog = 0; prog < 128; ++prog) {
+                sendProgramChange(board, bank, prog);
+                board.runMs(18);
+                const uint8_t on[3] = { 0x90u, 60u, 110u };
+                const uint8_t off[3] = { 0x80u, 60u, 0u };
+                board.pushMidiMessage(on, 3);
+                board.renderHostBlock(sL.data(), sR.data(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1024);
+                board.pushMidiMessage(off, 3);
+                float pk = 0.0f;
+                for (size_t i = 0; i < sL.size(); ++i) {
+                    if (!std::isfinite(sL[i]) || !std::isfinite(sR[i])) { ++nonFiniteCount; break; }
+                    pk = std::max(pk, std::max(std::abs(sL[i]), std::abs(sR[i])));
+                }
+                if (pk < 1e-5f) ++silentCount;
+            }
+        }
+        std::cout << "[INFO] 1,024-preset sweep: nonFinite=" << nonFiniteCount
+                  << " quietOn21ms=" << silentCount
+                  << " unknownOps=" << board.dsp.unknownOpCount << "\n";
+        check(nonFiniteCount == 0, "All 1,024 Single presets render with 0 NaNs/Infs");
+        check(board.dsp.unknownOpCount == 0, "Zero unknown DSP56362 opcodes across all 1,024 presets");
+    }
+
+    if (probePanel) {
+        std::cout << "\n=== Probing Hardware Pot Map (32 ADC channels) ===\n";
+        for (int p = 0; p < 32; ++p) {
+            board.setPotRaw(p, 40);
+            board.runMs(30);
+            board.setPotRaw(p, 210);
+            board.runMs(50);
+            const auto t = board.captureTelemetry();
+            std::cout << "  POT[" << p << "]: '" << t.lcdLine0 << "' | '" << t.lcdLine1 << "'\n";
+        }
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::cout << "=== OpenAM-VirusClassic Hardware Bring-Up Tests ===\n";
+    testSiliconPrimitives();
+
+    bool sweepAll = false;
+    bool probePanel = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg(argv[i]);
+        if (arg == "--sweep-1024") sweepAll = true;
+        if (arg == "--probe-panel") probePanel = true;
+    }
+
+    testBundledRomBringUp(sweepAll, probePanel);
+
+    std::cout << "=== HW Tests: " << (gFailures == 0 ? "ALL PASSED" : "FAILED")
+              << " (" << gFailures << " failure(s)) ===\n";
+    return (gFailures == 0) ? 0 : 1;
+}

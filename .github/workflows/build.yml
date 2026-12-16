@@ -1,0 +1,211 @@
+# Builds OpenAM-VirusClassic for Windows (VST3, CLAP, Standalone .exe),
+# macOS Universal arm64+x86_64 (VST3, AU, CLAP, Standalone .app + .pkg),
+# and Linux (VST3, LV2, CLAP, Standalone). Packages .zip archives on all 3 platforms
+# for OpenVST Manager compatibility and publishes a GitHub Release on v* tags.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  LINUX_DEPS: >-
+    zip xvfb libasound2-dev libjack-jackd2-dev libx11-dev libxext-dev libxrandr-dev
+    libxinerama-dev libxcursor-dev libxcomposite-dev libxrender-dev
+    libfreetype-dev libfontconfig1-dev libgl1-mesa-dev
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-15
+            name: macOS-universal
+          - os: ubuntu-22.04
+            name: Linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq $LINUX_DEPS
+
+      - name: Configure (macOS Universal)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Configure (Windows / Linux)
+        if: runner.os != 'macOS'
+        shell: bash
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build VST3, AU/LV2, CLAP, Standalone & Tests
+        shell: bash
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Run CTest (ROM, Hardware, Suite & UI tests)
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a ctest --test-dir build -C Release --output-on-failure
+          else
+            ctest --test-dir build -C Release --output-on-failure
+          fi
+
+      - name: Validate VST3 with pluginval (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 6; $i++) {
+            try {
+              Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pluginval.zip
+              Expand-Archive pluginval.zip -DestinationPath pluginval
+              break
+            } catch {
+              if ($i -eq 6) { throw }
+              Start-Sleep -Seconds 10
+            }
+          }
+          $p = Start-Process -FilePath pluginval/pluginval.exe `
+            -ArgumentList '--strictness-level','5','--timeout-ms','600000','--output-dir','pluginval-log','--validate','"build/OpenAMVirusClassic_artefacts/Release/VST3/OpenAM-VirusClassic.vst3"' `
+            -Wait -PassThru -NoNewWindow
+          Get-ChildItem pluginval-log -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName | Select-Object -Last 60 }
+          if ($p.ExitCode -ne 0) { throw "pluginval failed ($($p.ExitCode))" }
+
+      - name: Package (Windows .zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          $a = "build/OpenAMVirusClassic_artefacts/Release"
+          $o = "OpenAM-VirusClassic-v$v-Windows"
+          New-Item -ItemType Directory -Force $o | Out-Null
+          Copy-Item -Recurse "$a/VST3/OpenAM-VirusClassic.vst3" $o/
+          if (Test-Path "$a/CLAP/OpenAM-VirusClassic.clap") { Copy-Item -Recurse "$a/CLAP/OpenAM-VirusClassic.clap" $o/ }
+          Copy-Item "$a/Standalone/OpenAM-VirusClassic.exe" $o/
+          Copy-Item README.md, LICENSE, fonts/OFL-*.txt $o/
+          Copy-Item roms/README.md "$o/ROMS-NOTICE.md"
+          Compress-Archive -Path $o -DestinationPath "$o.zip"
+
+      - name: Verify Universal binaries, codesign & auval (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          a="build/OpenAMVirusClassic_artefacts/Release"
+          for b in "$a/VST3/OpenAM-VirusClassic.vst3" "$a/AU/OpenAM-VirusClassic.component" "$a/CLAP/OpenAM-VirusClassic.clap" "$a/Standalone/OpenAM-VirusClassic.app"; do
+            if [ -e "$b" ]; then
+              codesign --force --deep --sign - "$b"
+              codesign --verify --deep --strict "$b"
+            fi
+          done
+          for bin in \
+            "$a/VST3/OpenAM-VirusClassic.vst3/Contents/MacOS/OpenAM-VirusClassic" \
+            "$a/AU/OpenAM-VirusClassic.component/Contents/MacOS/OpenAM-VirusClassic" \
+            "$a/CLAP/OpenAM-VirusClassic.clap/Contents/MacOS/OpenAM-VirusClassic" \
+            "$a/Standalone/OpenAM-VirusClassic.app/Contents/MacOS/OpenAM-VirusClassic"; do
+            if [ -f "$bin" ]; then
+              info="$(lipo -info "$bin")"
+              echo "$info"
+              echo "$info" | grep -q "x86_64"
+              echo "$info" | grep -q "arm64"
+            fi
+          done
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          rm -rf ~/Library/Audio/Plug-Ins/Components/OpenAM-VirusClassic.component
+          cp -R "$a/AU/OpenAM-VirusClassic.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aumu VCls Amrc
+
+      - name: Package (macOS Universal .zip + .pkg)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=$(tr -d ' \r\n' < VERSION)
+          a="build/OpenAMVirusClassic_artefacts/Release"
+          o="OpenAM-VirusClassic-v$v-macOS-universal"
+          mkdir -p "$o"
+          cp -R "$a/VST3/OpenAM-VirusClassic.vst3" "$a/AU/OpenAM-VirusClassic.component" "$a/Standalone/OpenAM-VirusClassic.app" "$o/"
+          if [ -e "$a/CLAP/OpenAM-VirusClassic.clap" ]; then cp -R "$a/CLAP/OpenAM-VirusClassic.clap" "$o/"; fi
+          cp README.md LICENSE fonts/OFL-*.txt "$o/"
+          cp roms/README.md "$o/ROMS-NOTICE.md"
+          ditto -c -k --sequesterRsrc --keepParent "$o" "$o.zip"
+          chmod +x packaging/macos/build_pkg.sh
+          ./packaging/macos/build_pkg.sh "$o" "$o.pkg" "$v"
+
+      - name: Validate VST3 with pluginval (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 10 -o pluginval.zip \
+            https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          for i in 1 2 3; do
+            xvfb-run -a ./pluginval --strictness-level 5 --timeout-ms 600000 \
+              --validate "build/OpenAMVirusClassic_artefacts/Release/VST3/OpenAM-VirusClassic.vst3" && exit 0
+            echo "::warning::pluginval attempt $i did not pass"
+          done
+          exit 1
+
+      - name: Package (Linux .zip)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=$(tr -d ' \r\n' < VERSION)
+          a="build/OpenAMVirusClassic_artefacts/Release"
+          o="OpenAM-VirusClassic-v$v-Linux"
+          mkdir -p "$o"
+          cp -R "$a/VST3/OpenAM-VirusClassic.vst3" "$a/LV2/OpenAM-VirusClassic.lv2" "$a/Standalone/OpenAM-VirusClassic" "$o/"
+          if [ -e "$a/CLAP/OpenAM-VirusClassic.clap" ]; then cp -R "$a/CLAP/OpenAM-VirusClassic.clap" "$o/"; fi
+          cp README.md LICENSE fonts/OFL-*.txt "$o/"
+          cp roms/README.md "$o/ROMS-NOTICE.md"
+          zip -r -y "$o.zip" "$o"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenAM-VirusClassic-${{ matrix.name }}
+          path: |
+            OpenAM-VirusClassic-*.zip
+            OpenAM-VirusClassic-*.pkg
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: OpenAM-VirusClassic ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release-assets/*.zip
+            release-assets/*.pkg
