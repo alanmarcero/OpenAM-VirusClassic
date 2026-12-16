@@ -7,6 +7,9 @@ if(APPLE)
         set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
     endif()
 endif()
+if(WIN32)
+    add_compile_definitions(NOMINMAX)
+endif()
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
@@ -146,6 +149,7 @@ if(OPENAMVIRUSCLASSIC_BUILD_PLUGIN)
             VirusClassicFonts
             juce::juce_audio_utils
             juce::juce_gui_extra
+            $<$<PLATFORM_ID:Linux>:atomic>
         PUBLIC
             juce::juce_recommended_config_flags)
 
@@ -173,6 +177,7 @@ if(OPENAMVIRUSCLASSIC_BUILD_PLUGIN)
             VirusClassicFonts
             juce::juce_audio_utils
             juce::juce_gui_extra
+            $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
         add_test(NAME virusclassic_suite_checks COMMAND OpenAMVirusClassicShot --verify-ui)
     endif()
@@ -194,6 +199,7 @@ if(OPENAMVIRUSCLASSIC_BUILD_PLUGIN)
             VirusClassicFonts
             juce::juce_audio_utils
             juce::juce_gui_extra
+            $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
         add_test(NAME test_virusclassic_ui COMMAND test_virusclassic_ui)
     endif()

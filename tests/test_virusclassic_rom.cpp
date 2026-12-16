@@ -3,7 +3,7 @@
 #include "hw/VirusClassicRomLoader.h"
 
 #include <cstring>
-#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
         if (def.size() >= 4 && def.compare(def.size() - 4, 4, ".zip") == 0)
             zipPath = def;
     }
-    if (!zipPath.empty() && std::filesystem::exists(zipPath)) {
+    if (!zipPath.empty() && std::ifstream(zipPath).good()) {
         virusclassic::VirusClassicRomImage fromZip;
         const bool okZip = virusclassic::VirusClassicRomLoader::loadFromFile(zipPath, fromZip);
         check(okZip, "ZIP archive loaded cleanly while ignoring OS in Chunks/: " + zipPath);
