@@ -93,6 +93,71 @@ void testSiliconPrimitives() {
     check(dsp.getTimerPwmDuty(1) < 0.001f, "TCPR = 0xFFFFFF maps to 0% LED brightness");
     dsp.timers[1].tcpr = 0xFFE000u;
     check(dsp.getTimerPwmDuty(1) > 0.999f, "TCPR = 0xFFE000 maps to 100% LED brightness");
+
+    // Regression: SAB 80C535 JBC RI -> MOV A, SBUF in turboMidi must not clobber SBUF_rx
+    {
+        virusclassic::Sab80c535 u;
+        static const uint8_t uprog[] = {
+            0x78, 0x30,             // 00: MOV R0, #0x30
+            0x75, 0x98, 0x50,       // 02: MOV SCON, #0x50 (REN=1)
+            0x75, 0xA8, 0x90,       // 05: MOV IEN0, #0x90 (EA|ES)
+            0x80, 0xFE,             // 08: SJMP $
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0A..22
+            0xC0, 0xD0, 0xC0, 0xE0, 0xC0, 0x82, 0xC0, 0x83, 0xC0, 0xF0, // 23..2C
+            0x10, 0x98, 0x0B,       // 2D: JBC RI, +0x0B -> 0x3B
+            0xD0, 0xF0, 0xD0, 0x83, 0xD0, 0x82, 0xD0, 0xE0, 0xD0, 0xD0, 0x32, // 30..3A RETI
+            0xE5, 0x99,             // 3B: MOV A, SBUF
+            0xF6,                   // 3D: MOV @R0, A
+            0x08,                   // 3E: INC R0
+            0x80, 0xEF              // 3F: SJMP 0x30
+        };
+        u.setCodeBus([](uint16_t a) { return (a < sizeof(uprog)) ? uprog[a] : 0x00; });
+        u.setTurboMidi(true);
+        u.queueUartRx(0x90);
+        u.queueUartRx(0x3C);
+        u.queueUartRx(0x7F);
+        for (int i = 0; i < 400; ++i) u.step();
+        check(u.iram[0x30] == 0x90 && u.iram[0x31] == 0x3C && u.iram[0x32] == 0x7F,
+              "SAB 80C535 turboMidi preserves unread SBUF_rx across JBC RI -> MOV A, SBUF");
+    }
+
+    // Regression: DSP56362 REG_A2 sign-extension, MOVE L:$10, A10 preserves A2, SR_S1 limiting, unloaded ROM zero-fill
+    {
+        virusclassic::Dsp56362Virus d;
+        d.hdi08.booting = false;
+        d.a = -1LL << 48; // A2 = 0xFF
+        d.writeP(0, 0x200000u | (0x0Au << 13) | (0x04u << 8)); // MOVE A2, X0
+        d.pc = 0;
+        d.runInstructions(1);
+        check(d.x0 == 0xFFFFFFu, "DSP56362 REG_A2 sign-extends 8-bit extension to 24 bits");
+
+        d.a = -1LL << 48;
+        d.writeX(0x10, 0x123456u);
+        d.writeY(0x10, 0x789ABCu);
+        d.writeP(1, 0x409000u); // MOVE L:$10, A10
+        d.pc = 1;
+        d.runInstructions(1);
+        const bool a10Ok = (((d.a >> 48) & 0xFF) == 0xFF) &&
+                           (((d.a >> 24) & 0xFFFFFF) == 0x123456) &&
+                           ((d.a & 0xFFFFFF) == 0x789ABC);
+        check(a10Ok, "DSP56362 MOVE L:$10, A10 preserves A2 extension byte");
+
+        d.sr |= virusclassic::Dsp56362Virus::SR_S1;
+        d.a = 0x0040000000000000LL;
+        d.writeP(2, 0x200000u | (0x0Eu << 13) | (0x04u << 8)); // MOVE A, X0
+        d.pc = 2;
+        d.runInstructions(1);
+        check(d.x0 == 0x7FFFFFu && (d.sr & virusclassic::Dsp56362Virus::SR_L) != 0,
+              "DSP56362 SR_S1 scale-up saturates +0x40000000000000 to +0x7FFFFF without sign flip");
+
+        virusclassic::VirusClassicBoard empty;
+        float z[4] = { 1.0f, -2.0f, 3.0f, -4.0f };
+        empty.renderHostBlock(z, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0);
+        empty.renderHostBlock(z, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, -3);
+        empty.renderHostBlock(z, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 4);
+        check(z[0] == 0.0f && z[1] == 0.0f && z[2] == 0.0f && z[3] == 0.0f,
+              "VirusClassicBoard::renderHostBlock zero-fills without ROM and guards non-positive counts");
+    }
 }
 
 void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
@@ -322,6 +387,42 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
     }
     std::cout << "[INFO] 24-voice + Reverb/Phaser/Osc3/Lfo3 peak=" << s24Pk << " CPU=" << s24Cpu << "%\n";
     check(s24Fin && s24Pk > 0.05f && s24Pk <= 2.5f, "24-voice + Reverb/Phaser/Osc3/Lfo3 renders cleanly");
+
+    // Regression: turboMidi=true delivers Note-On, PC 127, and 267-byte Single Dump SysEx cleanly
+    {
+        virusclassic::VirusClassicBoard tb;
+        tb.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+        tb.setTurboMidi(true);
+        tb.setHostSampleRate(44100.0);
+        const uint8_t on[3] = { 0x90u, 60u, 127u };
+        tb.pushMidiMessage(on, 3);
+        std::vector<float> tL(22050, 0.0f), tR(22050, 0.0f);
+        tb.renderHostBlock(tL.data(), tR.data(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 22050);
+        float tPk = 0.0f;
+        for (float v : tL) tPk = std::max(tPk, std::abs(v));
+        sendProgramChange(tb, 0, 127);
+        tb.runMs(180);
+        const bool loadedStart = std::string(tb.captureTelemetry().lcdLine0).find("START") != std::string::npos;
+        uint8_t syx[267]{};
+        syx[0] = 0xF0u; syx[1] = 0x00u; syx[2] = 0x20u; syx[3] = 0x33u; syx[4] = 0x01u;
+        syx[5] = 0x10u; syx[6] = 0x10u; syx[7] = 0x00u; syx[8] = 0x40u;
+        uint32_t sum = syx[5] + syx[6] + syx[7] + syx[8];
+        for (int i = 0; i < 256; ++i) {
+            uint8_t b = tb.sysRam[static_cast<size_t>(i)] & 0x7Fu;
+            if (i >= 240 && i < 250) b = static_cast<uint8_t>("TurboTest "[i - 240]);
+            syx[9 + i] = b;
+            sum += b;
+        }
+        syx[265] = static_cast<uint8_t>(sum & 0x7Fu);
+        syx[266] = 0xF7u;
+        tb.pushMidiMessage(syx, sizeof(syx));
+        tb.runMs(100);
+        const auto st = tb.captureTelemetry();
+        const bool syxOk = std::string(st.lcdLine0).find("TurboTest") != std::string::npos ||
+                           std::string(st.lcdLine1).find("TurboTest") != std::string::npos;
+        check(tPk > 0.02f && loadedStart && syxOk,
+              "turboMidi=true receives Note-On, Program Change A127, and 267-byte Single Dump SysEx");
+    }
 
     if (sweepAll1024) {
         std::cout << "\n=== Sweeping all 1,024 Single Presets (Banks A..H) ===\n";
