@@ -1882,12 +1882,40 @@ bool OpenAMVirusClassicProcessor::exportCurrentSingleSysex(const juce::File& fil
     return suite::LastSessionState::writeFileAtomic(file, syx.data(), syx.size());
 }
 
-bool OpenAMVirusClassicProcessor::exportPatchPackZip(const juce::File& destZip) {
-    if (destZip == juce::File())
-        return false;
+bool OpenAMVirusClassicProcessor::exportPatchPackZip(const juce::File& destZip, const juce::String& bankId) {
     if (!isValidExportFile(destZip)) {
         setStatusToast("ZIP export failed");
         return false;
+    }
+
+    auto writeZipAtomic = [&](juce::ZipFile::Builder& builder) -> bool {
+        juce::MemoryOutputStream zipOut;
+        if (!builder.writeToStream(zipOut, nullptr) || zipOut.getDataSize() == 0u)
+            return false;
+        return suite::LastSessionState::writeFileAtomic(destZip, zipOut.getData(), zipOut.getDataSize());
+    };
+
+    if (bankId.startsWith("user_")) {
+        const auto dir = resolveSafeUserBankDir(getUserBanksRoot(), bankId);
+        if (dir == juce::File() || !dir.isDirectory() || dir.isSymbolicLink()) {
+            setStatusToast("ZIP export failed");
+            return false;
+        }
+        auto files = dir.findChildFiles(juce::File::findFiles, false, "*.syx");
+        files.sort();
+        juce::ZipFile::Builder builder;
+        int added = 0;
+        for (const auto& f : files) {
+            const auto fsz = f.getSize();
+            if (f.isSymbolicLink() || !f.isAChildOf(dir) || f.getParentDirectory() != dir ||
+                !isSafeLeafToken(f.getFileName()) || fsz <= 0 || fsz > kMaxSysexFileBytes)
+                continue;
+            builder.addFile(f, 6, f.getFileName());
+            ++added;
+        }
+        const bool wrote = (added > 0) && writeZipAtomic(builder);
+        setStatusToast(wrote ? ("Exported " + destZip.getFileName()) : "ZIP export failed");
+        return wrote;
     }
 
     const int bank = std::clamp(currentBank_.load(std::memory_order_relaxed), 0, 8);
@@ -1921,16 +1949,10 @@ bool OpenAMVirusClassicProcessor::exportPatchPackZip(const juce::File& destZip) 
         ? juce::String("OpenAM-VirusClassic-MultiBank.syx")
         : ("OpenAM-VirusClassic-Bank" + juce::String::charToString(kBankLetters[bank]) + ".syx");
 
-    juce::MemoryOutputStream zipOut;
-    bool wrote = false;
-    {
-        juce::ZipFile::Builder builder;
-        builder.addEntry(new juce::MemoryInputStream(syxBytes.data(), syxBytes.size(), false),
-                         6, entryName, juce::Time::getCurrentTime());
-        wrote = builder.writeToStream(zipOut, nullptr) && zipOut.getDataSize() > 0u;
-    }
-    if (wrote)
-        wrote = suite::LastSessionState::writeFileAtomic(destZip, zipOut.getData(), zipOut.getDataSize());
+    juce::ZipFile::Builder builder;
+    builder.addEntry(new juce::MemoryInputStream(syxBytes.data(), syxBytes.size(), false),
+                     6, entryName, juce::Time::getCurrentTime());
+    const bool wrote = writeZipAtomic(builder);
     setStatusToast(wrote ? ("Exported " + destZip.getFileName()) : "ZIP export failed");
     return wrote;
 }

@@ -537,7 +537,21 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
         const uint64_t dAct = board.dsp.totalInsns - act0, dIdl = board.dsp.idleInsns - idl0;
         std::cout << "[INFO] Idle (0 voices) CPU=" << (idleWall / 0.5 * 100.0) << "% dspLoad="
                   << (100.0 * double(dAct) / std::max(1.0, double(dAct + dIdl))) << "%\n";
-        check((idleWall / 0.5 * 100.0) < 25.0, "Idle single-core CPU stays well below real-time (< 25%)");
+#if defined(__SANITIZE_THREAD__)
+        constexpr bool kRunningUnderTsan = true;
+#elif defined(__has_feature)
+ #if __has_feature(thread_sanitizer)
+        constexpr bool kRunningUnderTsan = true;
+ #else
+        constexpr bool kRunningUnderTsan = false;
+ #endif
+#else
+        constexpr bool kRunningUnderTsan = false;
+#endif
+        if (kRunningUnderTsan)
+            std::cout << "[INFO] Skipping idle CPU < 25% check under ThreadSanitizer overhead\n";
+        if (!kRunningUnderTsan)
+            check((idleWall / 0.5 * 100.0) < 25.0, "Idle single-core CPU stays well below real-time (< 25%)");
     }
 
     // Trigger a 12-note lush chord across 2 octaves on A000 AutoBendBC and benchmark real-time CPU load.

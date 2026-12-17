@@ -230,15 +230,20 @@ void OpenAMVirusClassicEditor::promptExportSyx() {
 }
 
 void OpenAMVirusClassicEditor::promptExportZip() {
+    const auto selBank = (patchBrowser_ != nullptr) ? patchBrowser_->selectedBankId() : juce::String();
+    const juce::String safeLeaf = selBank.startsWith("user_")
+        ? juce::File::createLegalFileName(selBank.substring(5)).trim()
+        : juce::String();
+    const juce::String defaultName = safeLeaf.isNotEmpty() ? (safeLeaf + ".zip") : "virusclassic-bank.zip";
     fileChooser_ = std::make_unique<juce::FileChooser>(
         "Export Current Patch Bank (.zip)",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-            .getChildFile("virusclassic-bank.zip"),
+            .getChildFile(defaultName),
         "*.zip");
     const auto safe = juce::Component::SafePointer<OpenAMVirusClassicEditor>(this);
     fileChooser_->launchAsync(
         juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-        [safe](const juce::FileChooser& fc) {
+        [safe, selBank](const juce::FileChooser& fc) {
             if (safe == nullptr)
                 return;
             auto dest = fc.getResult();
@@ -246,7 +251,7 @@ void OpenAMVirusClassicEditor::promptExportZip() {
                 return;
             if (!dest.hasFileExtension(".zip"))
                 dest = dest.withFileExtension(".zip");
-            (void)safe->processor_.exportPatchPackZip(dest);
+            (void)safe->processor_.exportPatchPackZip(dest, selBank);
         });
 }
 
