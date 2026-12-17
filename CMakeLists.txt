@@ -134,6 +134,14 @@ if(OPENAMVIRUSCLASSIC_BUILD_PLUGIN)
             fonts/Michroma-Regular.ttf)
     set_target_properties(VirusClassicFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+    juce_add_binary_data(VirusClassicPresets
+        NAMESPACE virusclassicpresets
+        HEADER_NAME VirusClassicPresets.h
+        SOURCES
+            presets/Alan_M_VirusClassic_Bank_A.syx
+            presets/Alan_M_VirusTI_ClassicSubset_63.syx)
+    set_target_properties(VirusClassicPresets PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
     set(VC_PLUGIN_SOURCES
         src/PluginProcessor.cpp
         src/PluginEditor.cpp
@@ -159,6 +167,7 @@ if(OPENAMVIRUSCLASSIC_BUILD_PLUGIN)
         PRIVATE
             virusclassic_core
             VirusClassicFonts
+            VirusClassicPresets
             juce::juce_audio_utils
             juce::juce_gui_extra
             $<$<PLATFORM_ID:Linux>:atomic>
@@ -197,6 +206,7 @@ if(OPENAMVIRUSCLASSIC_BUILD_PLUGIN)
 
     if(OPENAMVIRUSCLASSIC_BUILD_TESTS)
         openam_virusclassic_add_console_tool(test_virusclassic_ui tests/test_virusclassic_ui.cpp)
+        target_link_libraries(test_virusclassic_ui PRIVATE VirusClassicPresets)
         add_test(NAME test_virusclassic_ui COMMAND test_virusclassic_ui)
     endif()
 endif()

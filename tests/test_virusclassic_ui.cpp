@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Alan Marcero (OpenAM-VirusClassic) */
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include "VirusClassicPresets.h"
 #include "hw/VirusClassicRomLoader.h"
 
 #include <cmath>
@@ -206,13 +207,13 @@ void testParamLockingSysexAndStateRoundTrip() {
     OpenAMVirusClassicProcessor p1;
     p1.prepareToPlay(48000.0, 128);
     check(p1.isUsingBundledRom(), "Boots out of the box with bundled OS 4.90 ROM");
-    check(p1.patchManager().banks().size() >= 9, "Patch manager exposes Banks A-H + Multi");
+    check(p1.patchManager().banks().size() >= 11, "Patch manager exposes bundled Alan M banks + Banks A-H + Multi");
 
-    // Count total bundled presets (8*128 Singles + 128 Multis = 1,152)
+    // Count total bundled presets (128 + 63 Alan M + 8*128 Singles + 128 Multis = 1,343)
     int totalPresets = 0;
     for (const auto& b : p1.patchManager().banks())
         totalPresets += static_cast<int>(b.patches.size());
-    check(totalPresets == 1152, "1,024 Singles + 128 Multis = 1,152 presets loaded");
+    check(totalPresets == 1343, "191 Alan M + 1,024 Singles + 128 Multis = 1,343 presets loaded");
 
     // Lock cutoff1 at 33 and assign CC 74
     auto* cutoff1 = p1.apvts().getParameter("cutoff1");
@@ -928,6 +929,109 @@ void testReviewFixups() {
     tmpDir.deleteRecursively();
 }
 
+std::vector<virusclassic::ParsedSingleDump> verifyBundledSyx(const char* raw, int size,
+                                                             size_t expectedCount, const char* label) {
+    const bool sizeOk = (raw != nullptr && size == static_cast<int>(expectedCount * 267u));
+    check(sizeOk, (juce::String(label) + ": exact embedded byte size").toRawUTF8());
+    if (!sizeOk)
+        return {};
+    const auto* bytes = reinterpret_cast<const uint8_t*>(raw);
+    const auto dumps = virusclassic::parseSingleDumpsWithAddressFromSysex(bytes, static_cast<size_t>(size));
+    bool framesOk = (dumps.size() == expectedCount);
+    for (size_t i = 0; framesOk && i < expectedCount; ++i) {
+        const uint8_t* frame = bytes + i * 267u;
+        const bool headerOk = frame[0] == 0xF0u && frame[1] == 0x00u && frame[2] == 0x20u &&
+                              frame[3] == 0x33u && frame[4] == 0x01u && frame[6] == 0x10u &&
+                              frame[266] == 0xF7u;
+        const bool checksumOk = (frame[265] == virusclassic::computeSingleDumpChecksum(frame));
+        const bool addrOk = (dumps[i].bank == 1u && dumps[i].program == static_cast<uint8_t>(i));
+        const bool payloadOk = (dumps[i].data[0] == 7u &&
+                                virusclassic::extractSingleName(dumps[i].data.data()).isNotEmpty() &&
+                                (dumps[i].data[251] & 0x7Fu) < 17u);
+        framesOk = headerOk && checksumOk && addrOk && payloadOk;
+    }
+    check(framesOk, (juce::String(label) + ": all 267-byte Single dumps valid with checksum and ver=7").toRawUTF8());
+    return dumps;
+}
+
+void testBundledPresetBanks() {
+    const auto dumpsA = verifyBundledSyx(
+        virusclassicpresets::Alan_M_VirusClassic_Bank_A_syx,
+        virusclassicpresets::Alan_M_VirusClassic_Bank_A_syxSize, 128u, "Alan M Bank A");
+    const auto dumpsTi = verifyBundledSyx(
+        virusclassicpresets::Alan_M_VirusTI_ClassicSubset_63_syx,
+        virusclassicpresets::Alan_M_VirusTI_ClassicSubset_63_syxSize, 63u, "Alan M: Virus TI Classic");
+
+    OpenAMVirusClassicProcessor proc;
+    proc.prepareToPlay(48000.0, 128);
+    check(proc.getCurrentPatchLabel() == "[A000] AutoBendBC" && proc.getCurrentProgram() == 0,
+          "Cold-boot remains on A000 AutoBendBC with bundled banks present");
+
+    const auto banks = proc.patchManager().banks();
+    const bool featuredOk = banks.size() >= 11u &&
+                            banks[0].name == "Alan M Bank A" && banks[0].readOnly &&
+                            banks[0].kind == suite::BankKind::Factory && banks[0].patches.size() == 128u &&
+                            banks[1].name == "Alan M: Virus TI Classic" && banks[1].readOnly &&
+                            banks[1].kind == suite::BankKind::Factory && banks[1].patches.size() == 63u &&
+                            banks[2].patches.size() == 128u && banks[3].patches.size() == 128u;
+    check(featuredOk, "Both bundled Alan M banks are read-only and featured at top of Patch Browser");
+    if (!featuredOk || dumpsA.empty() || dumpsTi.empty())
+        return;
+
+    check(banks[0].patches[0].name == "000 BA Air4Lfe" && banks[0].patches[0].nativeCategory == "Bass" &&
+              banks[1].patches[62].name == "062 PLK Trumpt" && banks[1].patches[62].nativeCategory == "Pluck",
+          "Bundled bank patch names and B[123] categories parse via shared helpers");
+
+    for (size_t i = 0; i < 2u; ++i) {
+        const auto& id = banks[i].id;
+        check(!proc.renameUserPatchBank(id, "Renamed") &&
+                  !proc.duplicateUserPatchBank(id) &&
+                  !proc.deleteUserPatchBank(id) &&
+                  !proc.saveCurrentPatchToUserBank("Injected", "Bass", id),
+              "Bundled bank rejects rename, duplicate, delete, and user save");
+    }
+
+    const uint64_t ramA0Hash = banks[2].patches[0].contentHash;
+    const uint64_t ramB0Hash = banks[3].patches[0].contentHash;
+    const int targetCutoff = static_cast<int>(dumpsA[0].data[40]);
+    const int lockedCutoff = (targetCutoff == 17) ? 93 : 17;
+    setParamInt(proc, "cutoff1", lockedCutoff);
+    proc.midiCc().setLocked("cutoff1", true);
+
+    check(proc.loadPatchRecord(banks[0].patches[0]), "loadPatchRecord loads bundled Bank A slot 0");
+    check(proc.getCurrentPatchLabel() == "[USR] BA Air4Lfe", "Loaded bundled patch updates active label");
+    check(juce::roundToInt(proc.apvts().getRawParameterValue("cutoff1")->load()) == targetCutoff,
+          "Bundled patch load applies raw OS 4.90 bytes with preserveLocked=false");
+    std::array<uint8_t, 256> exported{};
+    proc.exportSingleDumpBytes(exported);
+    check(exported == dumpsA[0].data, "Loaded bundled patch matches raw 256-byte Single payload");
+
+    proc.forceRenderBoardMs(150);
+    std::array<uint8_t, 256> liveEb{};
+    proc.captureCurrentEditBufferForTest(liveEb.data());
+    check(virusclassic::extractSingleName(liveEb.data()) == "BA Air4Lfe" &&
+              liveEb[40] == dumpsA[0].data[40] && liveEb[251] == dumpsA[0].data[251],
+          "OS 4.90 live edit buffer receives bundled Single Dump");
+
+    proc.rebuildPatchManagerBanks();
+    const auto afterRescan = proc.patchManager().banks();
+    check(afterRescan.size() >= 11u &&
+              afterRescan[0].id == banks[0].id && afterRescan[0].patches.size() == 128u &&
+              afterRescan[1].id == banks[1].id && afterRescan[1].patches.size() == 63u &&
+              afterRescan[2].patches.size() == 128u && afterRescan[2].patches[0].contentHash == ramA0Hash &&
+              afterRescan[3].patches.size() == 128u && afterRescan[3].patches[0].contentHash == ramB0Hash,
+          "Bundled banks survive rescan and RAM Bank A/B remain untouched");
+
+    check(proc.loadPatchRecord(banks[1].patches[62]) &&
+              proc.getCurrentPatchLabel() == "[USR] PLK Trumpt",
+          "loadPatchRecord loads bundled Virus TI Classic slot 62");
+    suite::PatchRecord outOfRange;
+    outOfRange.bankId = banks[0].id;
+    outOfRange.bankIndex = -1;
+    outOfRange.slotIndex = 999;
+    check(!proc.loadPatchRecord(outOfRange), "loadPatchRecord rejects out-of-range bundled slot");
+}
+
 } // namespace
 
 int main() {
@@ -938,6 +1042,7 @@ int main() {
     testParamLockingSysexAndStateRoundTrip();
     testOs490ParamsDeepEditAndUserBanks();
     testReviewFixups();
+    testBundledPresetBanks();
     std::printf("test_virusclassic_ui: %d checks, %d failures (%s)\n",
                 gChecks, gFails, gFails == 0 ? "PASS" : "FAIL");
     return gFails == 0 ? 0 : 1;

@@ -265,6 +265,8 @@ private:
     bool readCachedPresetBytes(int bank0to8, int prog0to127, uint8_t out256[256]) const;
     juce::String lookupProgramName(int bank0to8, int prog0to127) const;
     void rebuildPatchManagerBanksInternal(bool refreshRam);
+    bool loadSingleDumpRecord(const uint8_t data256[256], const suite::PatchRecord& rec,
+                              const juce::String& label, bool preserveLocked);
     void clearUserPatchLabel() noexcept;
     void setUserPatchLabel(const juce::String& name);
     int readCurrentDelayRevMode(int fallback) const noexcept;
