@@ -169,6 +169,40 @@ void testSiliconPrimitives() {
                                 (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L));
         check(rndStepOk && macrRunOk, "DSP56362 RND and MACR set V|L on 56-bit overflow");
 
+        // Wave 2C regressions: NN/NR, CMPM -2^55, ADC src=-1 C=1, DIV neg divisor, S0/S1 RND
+        bool nnNrOk = true;
+        d.writeP(5, 0x0E4050u); // JNN $50
+        d.writeP(6, 0x0EC050u); // JNR $50
+        for (int mask = 0; mask < 8; ++mask) {
+            const uint32_t ccr = ((mask & 1) ? virusclassic::Dsp56362Virus::SR_Z : 0u)
+                               | ((mask & 2) ? virusclassic::Dsp56362Virus::SR_U : 0u)
+                               | ((mask & 4) ? virusclassic::Dsp56362Virus::SR_E : 0u);
+            const bool nr = (mask & 1) || (!(mask & 2) && !(mask & 4));
+            d.sr = 0x0300u | ccr; d.pc = 5; d.runInstructions(1); if ((d.pc == 0x50u) != !nr) nnNrOk = false;
+            d.sr = 0x0300u | ccr; d.pc = 6; d.runInstructions(1); if ((d.pc == 0x50u) != nr) nnNrOk = false;
+        }
+        check(nnNrOk, "DSP56362 NN/NR condition codes match DSP56300FM");
+        d.writeP(7, 0x200007u); d.a = -0x0080000000000000LL; d.b = 0; d.sr = 0x0300u; d.pc = 7; d.step();
+        check((d.sr & (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L)) == (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L), "DSP56362 CMPM -2^55 sets V|L");
+        d.writeP(8, 0x200021u); d.a = 0x1000000LL; d.x1 = 0xFFFFFFu; d.x0 = 0xFFFFFFu; d.sr = 0x0301u; d.pc = 8; d.step();
+        check((d.sr & virusclassic::Dsp56362Virus::SR_C) != 0u, "DSP56362 ADC sets carry when X=-1, C=1");
+        d.writeP(9, 0x018040u); d.a = 0x00100000000000LL; d.x0 = 0xA00000u; d.sr = 0x0300u; d.pc = 9; d.step();
+        check((d.sr & virusclassic::Dsp56362Virus::SR_C) == 0u, "DSP56362 DIV clears C when result bit 55 is set");
+        d.a = 0x00000001000000LL; d.sr = 0x0300u | virusclassic::Dsp56362Virus::SR_S0; d.pc = 3; d.step();
+        const bool rndS0 = (d.a == 0);
+        d.a = 0x00000000500000LL; d.sr = 0x0300u | virusclassic::Dsp56362Virus::SR_S1; d.pc = 3; d.step();
+        check(rndS0 && d.a == 0x00000000800000LL, "DSP56362 RND respects SR_S0/SR_S1");
+
+        // Sab80c535 ORL/ANL C, bit must always fetch operand byte (no short-circuit)
+        uint8_t scRom[8] = { 0x72, 0x00, 0x82, 0x00, 0xA0, 0x00, 0xB0, 0x00 };
+        virusclassic::Sab80c535 sc;
+        sc.setCodeBus([&](uint16_t addr) { return scRom[addr & 7]; });
+        sc.reset(); sc.PC = 0; sc.PSW = 0x80; sc.step(); const bool pc1 = (sc.PC == 2);
+        sc.PSW = 0x00; sc.step(); const bool pc2 = (sc.PC == 4);
+        sc.PSW = 0x80; sc.step(); const bool pc3 = (sc.PC == 6);
+        sc.PSW = 0x00; sc.step(); const bool pc4 = (sc.PC == 8);
+        check(pc1 && pc2 && pc3 && pc4, "Sab80c535 ORL/ANL C, bit always consumes operand byte");
+
         virusclassic::VirusClassicBoard empty;
         float z[4] = { 1.0f, -2.0f, 3.0f, -4.0f };
         empty.renderHostBlock(z, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0);

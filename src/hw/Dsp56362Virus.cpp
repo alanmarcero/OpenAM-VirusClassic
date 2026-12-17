@@ -69,7 +69,19 @@ inline uint8_t decodeSssReg(uint8_t sss) {
     }
 }
 
-inline int64_t roundAcc56(int64_t acc, bool twoComplementRound) {
+inline int64_t roundAcc56(int64_t acc, uint32_t srFlags) {
+    const bool twoComplementRound = (srFlags & 0x00200000u) != 0; // SR_RM
+#if defined(__clang__) || defined(__GNUC__)
+    if (__builtin_expect((srFlags & 0x00000C00u) != 0u, 0)) {
+#else
+    if ((srFlags & 0x00000C00u) != 0u) {
+#endif
+        const int64_t half = (srFlags & 0x00000800u) ? 0x00400000LL : 0x01000000LL; // SR_S1: bit 22, SR_S0: bit 24
+        const int64_t mask = (half << 1) - 1;
+        int64_t res = acc + half;
+        if (!twoComplementRound && (res & mask) == 0) res &= ~(mask + 1);
+        return res & ~mask;
+    }
     constexpr int64_t kHalf = 0x0000000000800000LL;
     int64_t res = acc + kHalf;
     if (!twoComplementRound && (res & 0x00FFFFFFLL) == 0)
@@ -863,7 +875,7 @@ bool Dsp56362Virus::evalCond(uint8_t cc) const {
         case 0x1: return nBit == v;
         case 0x2: return !z;
         case 0x3: return !nBit;
-        case 0x4: return z || (!u && !e);
+        case 0x4: return !(z || (!u && !e));
         case 0x5: return !e;
         case 0x6: return !l;
         case 0x7: return !z && (nBit == v);
@@ -871,7 +883,7 @@ bool Dsp56362Virus::evalCond(uint8_t cc) const {
         case 0x9: return nBit != v;
         case 0xA: return z;
         case 0xB: return nBit;
-        case 0xC: return z || (u && !e);
+        case 0xC: return z || (!u && !e);
         case 0xD: return e;
         case 0xE: return l;
         default:  return z || (nBit != v);
@@ -1020,7 +1032,7 @@ void Dsp56362Virus::execParallelAlu(uint8_t aluByte, int64_t& aOut, int64_t& bOu
 
         int64_t res = (kind >= 2) ? (readAcc56(dIdx) + prod) : prod;
         if (kind == 1 || kind == 3)
-            res = roundAcc56(res, (sr & SR_RM) != 0);
+            res = roundAcc56(res, sr);
         const int64_t res56 = signExt56(res);
         setDest(dIdx, res56);
         if (updateCcr)
@@ -1035,15 +1047,14 @@ void Dsp56362Virus::execParallelAlu(uint8_t aluByte, int64_t& aOut, int64_t& bOu
     const int64_t accD = readAcc56(dIdx);
     const int64_t accS = readAcc56(sIdx);
 
-    auto doAdd56 = [&](int64_t dst, int64_t src, bool isSub) {
+    auto doAdd56 = [&](int64_t dst, int64_t src, bool isSub, uint64_t cin = 0) {
         const uint64_t uDst = static_cast<uint64_t>(dst) & 0x00FFFFFFFFFFFFFFULL;
         const uint64_t uSrc = static_cast<uint64_t>(src) & 0x00FFFFFFFFFFFFFFULL;
-        const uint64_t uRes = isSub ? (uDst - uSrc) : (uDst + uSrc);
-        const bool carry = isSub ? (uDst < uSrc) : ((uRes >> 56) != 0);
+        const uint64_t uRes = isSub ? (uDst - uSrc - cin) : (uDst + uSrc + cin);
+        const bool carry = isSub ? (uDst < uSrc + cin) : ((uRes >> 56) != 0);
+        const int64_t full = isSub ? (dst - src - static_cast<int64_t>(cin)) : (dst + src + static_cast<int64_t>(cin));
         const int64_t res56 = signExt56(static_cast<int64_t>(uRes));
-        const bool ovf = isSub
-            ? (((dst ^ src) & (dst ^ res56)) < 0)
-            : (((~(dst ^ src)) & (dst ^ res56)) < 0);
+        const bool ovf = (full != res56);
         if (updateCcr)
             updateCcrFromAcc(res56, true, carry, true, ovf);
         return res56;
@@ -1066,7 +1077,7 @@ void Dsp56362Virus::execParallelAlu(uint8_t aluByte, int64_t& aOut, int64_t& bOu
     if (jjj == 1) {
         if (kkk == 0) { setDest(dIdx, doAdd56(accD, accS, false)); return; }
         if (kkk == 1) {
-            const int64_t res = roundAcc56(accD, (sr & SR_RM) != 0);
+            const int64_t res = roundAcc56(accD, sr);
             const int64_t res56 = signExt56(res);
             setDest(dIdx, res56);
             if (updateCcr) updateCcrFromAcc(res56, false, false, true, res != res56);
@@ -1105,7 +1116,7 @@ void Dsp56362Virus::execParallelAlu(uint8_t aluByte, int64_t& aOut, int64_t& bOu
         const uint32_t lo = (jjj == 2) ? x0 : y0;
         const int64_t xy56 = (int64_t(signExt24(hi)) << 24) | int64_t(lo & kMask24);
         if (kkk == 0) { setDest(dIdx, doAdd56(accD, xy56, false)); return; }
-        if (kkk == 1) { setDest(dIdx, doAdd56(accD, xy56 + ((sr & SR_C) ? 1LL : 0LL), false)); return; }
+        if (kkk == 1) { setDest(dIdx, doAdd56(accD, xy56, false, (sr & SR_C) ? 1ULL : 0ULL)); return; }
         if (kkk == 2) {
             if (jjj == 2) {
                 const bool c = (accD & 1LL) != 0;
@@ -1135,7 +1146,7 @@ void Dsp56362Virus::execParallelAlu(uint8_t aluByte, int64_t& aOut, int64_t& bOu
             return;
         }
         if (kkk == 4) { setDest(dIdx, doAdd56(accD, xy56, true)); return; }
-        if (kkk == 5) { setDest(dIdx, doAdd56(accD, xy56 + ((sr & SR_C) ? 1LL : 0LL), true)); return; }
+        if (kkk == 5) { setDest(dIdx, doAdd56(accD, xy56, true, (sr & SR_C) ? 1ULL : 0ULL)); return; }
         if (kkk == 6) {
             const int64_t res = (jjj == 2) ? ((accD < 0) ? signExt56(-accD) : accD) : signExt56(-accD);
             const bool ovf = (accD == -36028797018963968LL);
@@ -1569,7 +1580,7 @@ void Dsp56362Virus::execNonParallel(uint32_t op) {
                 int64_t prod = (int64_t(signExt24(imm24)) * int64_t(signExt24(readReg(kJjRegs[qq])))) << 1;
                 if (negate) prod = -prod;
                 int64_t res = (kind >= 2) ? (readAcc56(dIdx) + prod) : prod;
-                if (kind == 1 || kind == 3) res = roundAcc56(res, (sr & SR_RM) != 0);
+                if (kind == 1 || kind == 3) res = roundAcc56(res, sr);
                 const int64_t res56 = signExt56(res);
                 writeAcc56(dIdx, res56);
                 updateCcrFromAcc(res56, false, false, true, res != res56);
@@ -1585,7 +1596,7 @@ void Dsp56362Virus::execNonParallel(uint32_t op) {
                 int64_t prod = (shift <= 24) ? (sVal << (24 - shift)) : (sVal >> (shift - 24));
                 if (negate) prod = -prod;
                 int64_t res = (kind >= 2) ? (readAcc56(dIdx) + prod) : prod;
-                if (kind == 1 || kind == 3) res = roundAcc56(res, (sr & SR_RM) != 0);
+                if (kind == 1 || kind == 3) res = roundAcc56(res, sr);
                 const int64_t res56 = signExt56(res);
                 writeAcc56(dIdx, res56);
                 updateCcrFromAcc(res56, false, false, true, res != res56);
@@ -1635,8 +1646,7 @@ void Dsp56362Virus::execNonParallel(uint32_t op) {
                 const int64_t s56 = int64_t(signExt24(s24)) << 24;
                 const int64_t res = prevSame ? signExt56(shifted - s56) : signExt56(shifted + s56);
                 writeAcc56(dIdx, res);
-                const bool newSame = (((res >> 55) & 1LL) == ((s24 >> 23) & 1u));
-                sr = newSame ? (sr | SR_C) : (sr & ~SR_C);
+                sr = (res >= 0) ? (sr | SR_C) : (sr & ~SR_C);
                 return;
             }
             if ((op & 0xFFC080u) == 0x010000u) { // BCLR / BSET qq
@@ -2704,7 +2714,7 @@ void Dsp56362Virus::execAluFast(const DecodedOp& dec, int64_t& aOut, int64_t& bO
             if (meta & 2u) prod = -prod;
             const int dIdx = meta & 1;
             int64_t res = (meta & 8u) ? ((dIdx == 0 ? a : b) + prod) : prod;
-            if (meta & 4u) res = roundAcc56(res, (sr & SR_RM) != 0);
+            if (meta & 4u) res = roundAcc56(res, sr);
             const int64_t res56 = signExt56(res);
             if (dIdx == 0) { aOut = res56; wA = true; }
             if (dIdx != 0) { bOut = res56; wB = true; }
@@ -2787,7 +2797,7 @@ void Dsp56362Virus::execAluFast(const DecodedOp& dec, int64_t& aOut, int64_t& bO
             return;
         case AluKind::Rnd: {
             const int dIdx = dec.aluMeta & 1;
-            const int64_t res = roundAcc56((dIdx == 0) ? a : b, (sr & SR_RM) != 0);
+            const int64_t res = roundAcc56((dIdx == 0) ? a : b, sr);
             const int64_t res56 = signExt56(res);
             if (dIdx == 0) { aOut = res56; wA = true; }
             if (dIdx != 0) { bOut = res56; wB = true; }
@@ -3024,7 +3034,7 @@ void Dsp56362Virus::execDecoded(const DecodedOp& dec) {
             const int dIdx = (dec.c >> 3) & 1;
             const uint8_t kind = dec.c & 3u;
             int64_t res = (kind >= 2) ? ((dIdx == 0 ? a : b) + prod) : prod;
-            if (kind == 1 || kind == 3) res = roundAcc56(res, (sr & SR_RM) != 0);
+            if (kind == 1 || kind == 3) res = roundAcc56(res, sr);
             const int64_t res56 = signExt56(res);
             writeAcc56(dIdx, res56);
             fastUpdateCcr(res56);
@@ -3264,8 +3274,8 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
     const DecodedOp* pcPtr = nullptr;
     uint32_t stopPc = 0;
 
-    auto syncOut = [&]() { a = rA; b = rB; pc = rPc; sr = rSr; };
-    auto syncIn = [&]() {
+    auto syncOut = [&]() V56_INL { a = rA; b = rB; pc = rPc; sr = rSr; };
+    auto syncIn = [&]() V56_INL {
         rA = a; rB = b; rPc = pc; rSr = sr;
         laPlus1 = (rSr & SR_LF) ? ((la + 1u) & kMask24) : 0xFFFFFFFFu;
         omrDe = (omr & 0x04u) != 0;
@@ -3418,7 +3428,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
         if (((res56 ^ (res56 << 1)) & (1LL << 47)) == 0) s |= SR_U;
         rSr = s;
     };
-    auto evalCondFast = [&](uint8_t cc) -> bool {
+    auto evalCondFast = [&](uint8_t cc) V56_INL -> bool {
         const bool c = (rSr & SR_C) != 0;
         const bool v = (rSr & SR_V) != 0;
         const bool z = (rSr & SR_Z) != 0;
@@ -3431,7 +3441,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
             case 0x1: return nBit == v;
             case 0x2: return !z;
             case 0x3: return !nBit;
-            case 0x4: return z || (!u && !e);
+            case 0x4: return !(z || (!u && !e));
             case 0x5: return !e;
             case 0x6: return !l;
             case 0x7: return !z && (nBit == v);
@@ -3439,7 +3449,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
             case 0x9: return nBit != v;
             case 0xA: return z;
             case 0xB: return nBit;
-            case 0xC: return z || (u && !e);
+            case 0xC: return z || (!u && !e);
             case 0xD: return e;
             case 0xE: return l;
             default:  return z || (nBit != v);
@@ -3452,7 +3462,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
         if (meta & 2u) prod = -prod;
         const int dIdx = meta & 1;
         int64_t res = (meta & 8u) ? ((dIdx == 0 ? rA : rB) + prod) : prod;
-        if (meta & 4u) res = roundAcc56(res, (rSr & SR_RM) != 0);
+        if (meta & 4u) res = roundAcc56(res, rSr);
         const int64_t res56 = signExt56(res);
         if (dIdx == 0) { aOut = res56; wA = true; }
         if (dIdx != 0) { bOut = res56; wB = true; }
@@ -3549,7 +3559,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
             }
             case AluKind::Rnd: {
                 const int dIdx = opDec.aluMeta & 1;
-                const int64_t res = roundAcc56((dIdx == 0) ? rA : rB, (rSr & SR_RM) != 0);
+                const int64_t res = roundAcc56((dIdx == 0) ? rA : rB, rSr);
                 const int64_t res56 = signExt56(res);
                 if (dIdx == 0) { aOut = res56; wA = true; }
                 if (dIdx != 0) { bOut = res56; wB = true; }
@@ -4117,7 +4127,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
             const int dIdx = (dec->c >> 3) & 1;
             const uint8_t kind = dec->c & 3u;
             int64_t res = (kind >= 2) ? ((dIdx == 0 ? rA : rB) + prod) : prod;
-            if (kind == 1 || kind == 3) res = roundAcc56(res, (rSr & SR_RM) != 0);
+            if (kind == 1 || kind == 3) res = roundAcc56(res, rSr);
             const int64_t res56 = signExt56(res);
             if (dIdx == 0) rA = res56;
             if (dIdx != 0) rB = res56;
