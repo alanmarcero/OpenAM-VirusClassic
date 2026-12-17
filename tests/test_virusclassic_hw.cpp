@@ -193,6 +193,13 @@ void testSiliconPrimitives() {
         d.a = 0x00000000500000LL; d.sr = 0x0300u | virusclassic::Dsp56362Virus::SR_S1; d.pc = 3; d.step();
         check(rndS0 && d.a == 0x00000000800000LL, "DSP56362 RND respects SR_S0/SR_S1");
 
+        // EXTRACT sign-extends beyond bit 55 when offset + width > 56
+        d.writeP(0x134, 0x0C1801u); // EXTRACT #CO, A, B
+        d.writeP(0x135, (42u << 12) | 52u);
+        d.a = (static_cast<int64_t>(0xFFD3462A3BFAC261ULL) << 8) >> 8;
+        d.b = 0; d.sr = 0x0300u; d.pc = 0x134; d.step();
+        check(d.b == -3LL, "DSP56362 EXTRACT sign-extends across bit 55 when offset+width > 56");
+
         // Sab80c535 ORL/ANL C, bit must always fetch operand byte (no short-circuit)
         uint8_t scRom[8] = { 0x72, 0x00, 0x82, 0x00, 0xA0, 0x00, 0xB0, 0x00 };
         virusclassic::Sab80c535 sc;
