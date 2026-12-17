@@ -19,7 +19,8 @@ public:
     void reset(const juce::MemoryBlock &initialState)
     {
         history_.clear();
-        history_.push_back(initialState);
+        if (initialState.getSize() > 0)
+            history_.push_back(initialState);
         cursor_ = 0;
         lastPushMs_ = 0;
         lastGroupTag_.clear();
@@ -34,18 +35,21 @@ public:
         if (!history_.empty() && history_[cursor_] == state)
             return;
 
-        const int64_t nowMs = juce::Time::getMillisecondCounterHiRes() > 0.0
-                                  ? static_cast<int64_t>(juce::Time::getMillisecondCounterHiRes())
+        const double hiResMs = juce::Time::getMillisecondCounterHiRes();
+        const int64_t nowMs = hiResMs > 0.0
+                                  ? static_cast<int64_t>(hiResMs)
                                   : juce::Time::currentTimeMillis();
 
         // Drop redo branch if we are in the middle of history
         if (cursor_ + 1 < history_.size())
             history_.resize(cursor_ + 1);
 
+        const int64_t elapsedMs = nowMs - lastPushMs_;
         const bool coalesce = groupTag.isNotEmpty()
                               && groupTag == lastGroupTag_
                               && cursor_ > 0
-                              && (nowMs - lastPushMs_) <= kCoalesceWindowMs;
+                              && elapsedMs >= 0
+                              && elapsedMs <= kCoalesceWindowMs;
         if (coalesce) {
             history_[cursor_] = state;
             lastPushMs_ = nowMs;
@@ -61,7 +65,7 @@ public:
         lastPushMs_ = nowMs;
     }
 
-    bool canUndo() const noexcept { return cursor_ > 0 && !history_.empty(); }
+    bool canUndo() const noexcept { return cursor_ > 0 && cursor_ < history_.size(); }
     bool canRedo() const noexcept { return !history_.empty() && (cursor_ + 1 < history_.size()); }
     size_t depth() const noexcept { return history_.size(); }
 

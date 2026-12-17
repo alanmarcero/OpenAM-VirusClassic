@@ -10,6 +10,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
+#include <cstdint>
 #include <memory>
 
 class OpenAMVirusClassicEditor final : public juce::AudioProcessorEditor,
@@ -33,6 +34,7 @@ public:
 
 private:
     virusclassic::ui::VirusClassicPanel::Callbacks makePanelCallbacks();
+    void applyAspectAndResizeLimits(float logW, float logH);
     void updateWindowAspect();
     void applyUiPreferences(const suite::ExtendedSettings& s);
     void promptLoadRomFile();
@@ -47,10 +49,12 @@ private:
     std::unique_ptr<suite::PatchBrowserComponent> patchBrowser_;
     std::unique_ptr<suite::ExtendedSettingsDialog> settingsDialog_;
     std::unique_ptr<juce::FileChooser> fileChooser_;
-    juce::TooltipWindow tooltipWindow_{ this, 520 };
+    std::unique_ptr<juce::TooltipWindow> tooltipWindow_;
     std::array<uint8_t, 256> clipboardPatch_{};
+    uint64_t auditionGen_ = 0;
     bool hasClipboardPatch_ = false;
-    bool qwertyEnabled_ = true;
+    bool qwertyEnabled_ = false;
+    bool suppressingSizeSave_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAMVirusClassicEditor)
 };

@@ -16,7 +16,8 @@ namespace virusclassic {
 class Sab80c535 {
 public:
     static constexpr double kMachineCycleHz = 1000000.0; // 12 MHz / 12
-    static constexpr size_t kUartQueueCap = 8192;
+    static constexpr size_t kUartQueueCap = 65536;
+    static_assert((kUartQueueCap & (kUartQueueCap - 1u)) == 0u, "kUartQueueCap must be a power of two");
 
     using CodeReadFn   = std::function<uint8_t(uint16_t addr)>;
     using XDataReadFn  = std::function<uint8_t(uint16_t addr)>;
@@ -97,6 +98,7 @@ public:
 
     uint64_t totalCycles = 0;
     uint32_t illegalCount = 0;
+    uint64_t uartRxDropped = 0;
 
     uint16_t getDPTR() const { return static_cast<uint16_t>((uint16_t(DPH) << 8) | DPL); }
 
@@ -122,6 +124,7 @@ private:
     int txBusyCycles_ = 0;
     int rxPacingCycles_ = 0;
     int rxReadGuard_ = 0;
+    uint8_t t2PrescaleRem_ = 0;
     bool rxUnread_ = false;
     bool turboMidi_ = false;
 

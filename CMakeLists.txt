@@ -7,17 +7,18 @@ if(APPLE)
         set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
     endif()
 endif()
-if(WIN32)
-    add_compile_definitions(NOMINMAX)
-endif()
-if(MSVC)
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-endif()
-
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PLUGIN_VERSION LIMIT_COUNT 1)
 string(STRIP "${PLUGIN_VERSION}" PLUGIN_VERSION)
 project(OpenAMVirusClassic VERSION ${PLUGIN_VERSION} LANGUAGES C CXX)
+
+if(WIN32)
+    add_compile_definitions(NOMINMAX)
+endif()
+# Must follow project() so MSVC is defined; allow CLI overrides (e.g. xwin).
+if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,12 +54,18 @@ set_target_properties(virusclassic_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(virusclassic_core PUBLIC src)
 if(MSVC)
     target_compile_definitions(virusclassic_core PRIVATE _CRT_SECURE_NO_WARNINGS)
-    target_compile_options(virusclassic_core PRIVATE /O2 /Oi /Ot /fp:precise /W3)
+    target_compile_options(virusclassic_core PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:/O2>
+        $<$<NOT:$<CONFIG:Debug>>:/Oi>
+        $<$<NOT:$<CONFIG:Debug>>:/Ot>
+        /fp:precise /W3)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(virusclassic_core PRIVATE /clang:-O3)
+        target_compile_options(virusclassic_core PRIVATE $<$<NOT:$<CONFIG:Debug>>:/clang:-O3>)
     endif()
 else()
-    target_compile_options(virusclassic_core PRIVATE -O3 -ffp-contract=off -Wall -Wextra -Wshadow)
+    target_compile_options(virusclassic_core PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffp-contract=off -Wall -Wextra -Wshadow)
     target_compile_options(virusclassic_core PUBLIC -iquote "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
@@ -113,7 +120,8 @@ if(OPENAMVIRUSCLASSIC_BUILD_PLUGIN)
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice
         ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png"
-        MICROPHONE_PERMISSION_ENABLED FALSE)
+        MICROPHONE_PERMISSION_ENABLED TRUE
+        MICROPHONE_PERMISSION_TEXT "OpenAM-VirusClassic processes live external audio when using its EXT IN sidechain input.")
 
     juce_add_binary_data(VirusClassicFonts
         NAMESPACE virusclassicfonts

@@ -31,6 +31,7 @@ void Sab80c535::reset() {
 
     totalCycles = 0;
     illegalCount = 0;
+    uartRxDropped = 0;
     irqDepth_ = 0;
     int0Low_ = false;
     int1Low_ = false;
@@ -38,6 +39,7 @@ void Sab80c535::reset() {
     txBusyCycles_ = 0;
     rxPacingCycles_ = 0;
     rxReadGuard_ = 0;
+    t2PrescaleRem_ = 0;
     rxUnread_ = false;
     rxHead_ = 0;
     rxTail_ = 0;
@@ -68,9 +70,11 @@ void Sab80c535::setInt1Level(bool lowActive) {
 }
 
 bool Sab80c535::queueUartRx(uint8_t byte) {
-    const size_t next = (rxHead_ + 1) % kUartQueueCap;
-    if (next == rxTail_)
+    const size_t next = (rxHead_ + 1u) & (kUartQueueCap - 1u);
+    if (next == rxTail_) {
+        ++uartRxDropped;
         return false;
+    }
     rxRing_[rxHead_] = byte;
     rxHead_ = next;
     return true;
@@ -84,7 +88,7 @@ void Sab80c535::clearUartRx() {
 }
 
 size_t Sab80c535::pendingRxCount() const {
-    return (rxHead_ + kUartQueueCap - rxTail_) % kUartQueueCap;
+    return (rxHead_ + kUartQueueCap - rxTail_) & (kUartQueueCap - 1u);
 }
 
 void Sab80c535::updateParity() {
@@ -201,7 +205,11 @@ void Sab80c535::writeDirect(uint8_t addr, uint8_t val) {
         case 0xB8: IEN1 = val; return;
         case 0xB9: IP1 = val; return;
         case 0xC0: IRCON = val; return;
-        case 0xC8: T2CON = val; return;
+        case 0xC8:
+            T2CON = val;
+            if ((val & 0x03u) <= 1u)
+                t2PrescaleRem_ = 0;
+            return;
         case 0xCA: CRCL = val; return;
         case 0xCB: CRCH = val; return;
         case 0xCC: TL2 = val; return;
@@ -338,19 +346,25 @@ void Sab80c535::advancePeripherals(int cycles) {
     // SAB 80C535 Timer 2 (T2CON.0 = T2I0: 01 = fosc/12 = 1 MHz, 10 = fosc/24 = 0.5 MHz)
     const uint8_t t2i = T2CON & 0x03u;
     if (t2i != 0) {
-        const uint32_t stepT2 = (t2i == 1) ? static_cast<uint32_t>(cycles)
-                                           : static_cast<uint32_t>(cycles >> 1);
-        uint32_t t2 = (uint32_t(TH2) << 8) | TL2;
-        t2 += stepT2;
-        if (t2 >= 0x10000u) {
-            IRCON |= 0x40u; // TF2 = IRCON.6 on SAB 80C535
-            const bool autoReload = ((T2CON & 0x18u) != 0);
-            const uint32_t reload = (uint32_t(CRCH) << 8) | CRCL;
-            t2 = autoReload ? (reload + (t2 - 0x10000u)) : (t2 & 0xFFFFu);
-            t2 &= 0xFFFFu;
+        uint32_t stepT2 = static_cast<uint32_t>(cycles);
+        if (t2i != 1) {
+            const uint32_t totalHalf = uint32_t(t2PrescaleRem_) + stepT2;
+            stepT2 = totalHalf >> 1;
+            t2PrescaleRem_ = static_cast<uint8_t>(totalHalf & 1u);
         }
-        TH2 = static_cast<uint8_t>(t2 >> 8);
-        TL2 = static_cast<uint8_t>(t2 & 0xFFu);
+        if (stepT2 > 0u) {
+            uint32_t t2 = (uint32_t(TH2) << 8) | TL2;
+            t2 += stepT2;
+            if (t2 >= 0x10000u) {
+                IRCON |= 0x40u; // TF2 = IRCON.6 on SAB 80C535
+                const bool autoReload = ((T2CON & 0x18u) != 0);
+                const uint32_t reload = (uint32_t(CRCH) << 8) | CRCL;
+                const uint32_t period = 0x10000u - reload;
+                t2 = autoReload ? (reload + ((t2 - 0x10000u) % period)) : (t2 & 0xFFFFu);
+            }
+            TH2 = static_cast<uint8_t>(t2 >> 8);
+            TL2 = static_cast<uint8_t>(t2 & 0xFFu);
+        }
     }
 
     // 8-channel ADC completion
@@ -386,7 +400,7 @@ void Sab80c535::advancePeripherals(int cycles) {
     if ((SCON & 0x10u) && rxHead_ != rxTail_ && rxPacingCycles_ == 0 &&
         (SCON & 0x01u) == 0 && (!rxUnread_ || rxReadGuard_ == 0)) {
         SBUF_rx = rxRing_[rxTail_];
-        rxTail_ = (rxTail_ + 1) % kUartQueueCap;
+        rxTail_ = (rxTail_ + 1u) & (kUartQueueCap - 1u);
         rxUnread_ = true;
         rxReadGuard_ = 0;
         SCON |= 0x01u; // RI
@@ -395,14 +409,25 @@ void Sab80c535::advancePeripherals(int cycles) {
 }
 
 bool Sab80c535::checkInterrupts(int& cyclesOut) {
-    if ((IEN0 & 0x80u) == 0)
+    if ((IEN0 & 0x80u) == 0u)
         return false; // EAL disabled
+    const uint32_t flags0 =
+        ((uint32_t(TCON) >> 1) & 0x05u) |
+        ((uint32_t(TCON) >> 4) & 0x0Au) |
+        (((SCON & 0x03u) != 0u) ? 0x10u : 0u) |
+        (((IRCON & 0xC0u) != 0u) ? 0x20u : 0u);
+    const uint32_t pending0 = uint32_t(IEN0) & flags0;
+    const uint32_t pending1 = uint32_t(IEN1) & uint32_t(IRCON) & 0x01u;
+    if ((pending0 | pending1) == 0u)
+        return false;
     const int curPrio = (irqDepth_ > 0) ? irqPrioStack_[irqDepth_ - 1] : -1;
+    if (curPrio >= 3)
+        return false;
 
     auto prioOf = [&](int bit) -> int {
-        const int lo = (IP0 >> bit) & 1;
-        const int hi = (IP1 >> bit) & 1;
-        return (hi << 1) | lo;
+        const uint32_t lo = (uint32_t(IP0) >> bit) & 1u;
+        const uint32_t hi = (uint32_t(IP1) >> bit) & 1u;
+        return static_cast<int>((hi << 1) | lo);
     };
 
     // SAB 80C535 interrupt priority groups (bits 0..5 of IP0/IP1).
@@ -413,13 +438,13 @@ bool Sab80c535::checkInterrupts(int& cyclesOut) {
         uint8_t clearKind; // 0=none, 1=IE0(edge), 2=TF0, 3=IE1(edge), 4=TF1, 5=IADC
     };
     const IrqSrc srcs[7] = {
-        { 0x0003, (IEN0 & 0x01u) && (TCON & 0x02u), prioOf(0), 1 },
-        { 0x0043, (IEN1 & 0x01u) && (IRCON & 0x01u), prioOf(0), 5 },
-        { 0x000B, (IEN0 & 0x02u) && (TCON & 0x20u), prioOf(1), 2 },
-        { 0x0013, (IEN0 & 0x04u) && (TCON & 0x08u), prioOf(2), 3 },
-        { 0x001B, (IEN0 & 0x08u) && (TCON & 0x80u), prioOf(3), 4 },
-        { 0x0023, (IEN0 & 0x10u) && ((SCON & 0x01u) || (SCON & 0x02u)), prioOf(4), 0 },
-        { 0x002B, (IEN0 & 0x20u) && ((IRCON & 0x40u) || (IRCON & 0x80u)), prioOf(5), 0 },
+        { 0x0003, (pending0 & 0x01u) != 0u, prioOf(0), 1 },
+        { 0x0043, pending1 != 0u,           prioOf(0), 5 },
+        { 0x000B, (pending0 & 0x02u) != 0u, prioOf(1), 2 },
+        { 0x0013, (pending0 & 0x04u) != 0u, prioOf(2), 3 },
+        { 0x001B, (pending0 & 0x08u) != 0u, prioOf(3), 4 },
+        { 0x0023, (pending0 & 0x10u) != 0u, prioOf(4), 0 },
+        { 0x002B, (pending0 & 0x20u) != 0u, prioOf(5), 0 },
     };
 
     int best = -1;

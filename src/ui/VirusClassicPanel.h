@@ -7,6 +7,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
+#include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -96,9 +98,15 @@ private:
 
     void timerCallback() override;
     void ensureStaticCache(float physicalScale);
+    void ensureDrawerCache(float physicalScale);
+    void invalidateDrawerCache() noexcept;
+    void syncCachedControlState();
+    void repaintRect(juce::Rectangle<float> r);
+    void repaintKnob(int knobIdx);
+    void repaintSwitch(int switchIdx);
     void paintTopBar(juce::Graphics& g);
-    void paintDrawer(juce::Graphics& g);
-    void paintSiliconInspector(juce::Graphics& g, juce::Rectangle<float> area);
+    void paintDrawer(juce::Graphics& g, float physicalScale, juce::Rectangle<float> clip);
+    void paintSiliconInspector(juce::Graphics& g, juce::Rectangle<float> area, juce::Rectangle<float> clip);
     void buildTopBarControls();
     void rebuildDeepEditCards();
     void showRomMenu();
@@ -116,6 +124,10 @@ private:
 
     juce::Image staticCache_;
     float cachedScale_ = 0.0f;
+    juce::Image drawerCache_;
+    float cachedDrawerScale_ = 0.0f;
+    DrawerMode cachedDrawerMode_ = DrawerMode::None;
+    int cachedDrawerTab_ = -1;
 
     OpenAMVirusClassicProcessor::UiSnapshot snap_;
     bool hasInjectedSnap_ = false;
@@ -123,6 +135,7 @@ private:
     int deepTab_ = 0;
     bool scrollWheelEnabled_ = true;
     bool reducedMotion_ = false;
+    bool lastReducedMotion_ = false;
 
     // Top bar controls
     juce::ComboBox bankBox_;
@@ -162,8 +175,16 @@ private:
     float wheelDragStartY_ = 0.0f;
     float wheelDragStartVal_ = 0.0f;
     int mouseKeyNote_ = -1;
+    std::array<std::atomic<float>*, kNumKnobs> knobRaw_{};
+    std::array<juce::RangedAudioParameter*, kNumKnobs> knobParam_{};
+    std::array<const MidiCcMapping::Entry*, kNumKnobs> knobCcEntry_{};
+    std::array<float, kNumKnobs> lastKnobNorm_{};
+    int lastLearningKnob_ = -1;
+    uint32_t lastSwitchDownMask_ = 0u;
     std::array<bool, 128> qwertyHeld_{};
     int toastTicks_ = 0;
+    uint64_t lastToastSeq_ = 0u;
+    uint64_t lastPatchLabelSeq_ = 0u;
     juce::String lastToast_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VirusClassicPanel)

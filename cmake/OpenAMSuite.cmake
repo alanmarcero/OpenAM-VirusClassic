@@ -79,8 +79,7 @@ function(openam_ensure_clap_available)
         include(FetchContent)
         FetchContent_Declare(clap_juce_extensions
             GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
-            GIT_TAG main
-            GIT_SHALLOW TRUE)
+            GIT_TAG cacbc07d54a86f35c2c4430ab37cdb57b6b746da)
         FetchContent_MakeAvailable(clap_juce_extensions)
     endif()
 endfunction()

@@ -113,6 +113,8 @@ public:
             ringPos_ = 0;
             envGain_ = 1.0f;
         }
+        if (activeMode == Mode::Brickwall && prevMode_ != Mode::Brickwall && prevMode_ != Mode::Lookahead)
+            envGain_ = 1.0f;
         prevMode_ = activeMode;
         const float targetGain = targetMasterGain();
         const float ceilingLin = std::pow(10.0f, ceilingDb_.load(std::memory_order_relaxed) * 0.05f);
@@ -155,7 +157,7 @@ public:
 
                 float winPeak = 0.0f;
                 for (int k = 0; k <= kLookaheadSamples; ++k) {
-                    const int idx = (ringPos_ - k) & kRingMask;
+                    const int idx = (ringPos_ + kRingSize - k) & kRingMask;
                     winPeak = std::max(winPeak, peakRing_[static_cast<size_t>(idx)]);
                 }
                 const float desired = (winPeak > ceilingLin && winPeak > 1e-6f) ? (ceilingLin / winPeak) : 1.0f;
@@ -163,7 +165,7 @@ public:
                 envGain_ = desired + coeff * (envGain_ - desired);
                 g = envGain_;
 
-                const int readPos = (ringPos_ - kLookaheadSamples) & kRingMask;
+                const int readPos = (ringPos_ + kRingSize - kLookaheadSamples) & kRingMask;
                 l = std::clamp(ringL_[static_cast<size_t>(readPos)] * g, -ceilingLin, ceilingLin);
                 r = stereo ? std::clamp(ringR_[static_cast<size_t>(readPos)] * g, -ceilingLin, ceilingLin) : l;
                 ringPos_ = (ringPos_ + 1) & kRingMask;

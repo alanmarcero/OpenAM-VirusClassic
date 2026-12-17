@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 #include <string>
@@ -205,7 +206,7 @@ public:
         if (client_ != nullptr)
             return true;
 #if defined(_WIN32)
-        const char *paths[] = {"LIBMTS.dll", "C:\\Program Files\\Common Files\\MTS-ESP\\LIBMTS.dll"};
+        const char *paths[] = {"C:\\Program Files\\Common Files\\MTS-ESP\\LIBMTS.dll", "LIBMTS.dll"};
         for (const char *p : paths) {
             lib_ = static_cast<void *>(LoadLibraryA(p));
             if (lib_ != nullptr)
@@ -250,7 +251,11 @@ public:
             return false;
         }
         client_ = registerFn_();
-        return client_ != nullptr;
+        if (client_ == nullptr) {
+            disconnect();
+            return false;
+        }
+        return true;
     }
 
     void disconnect() noexcept
@@ -322,8 +327,8 @@ public:
 
     void resetTo12Tet(double a4Hz = 440.0, double fineCents = 0.0) noexcept
     {
-        a4Hz_ = std::clamp(a4Hz, 415.0, 466.0);
-        fineCents_ = std::clamp(fineCents, -100.0, 100.0);
+        a4Hz_ = std::isfinite(a4Hz) ? std::clamp(a4Hz, 415.0, 466.0) : 440.0;
+        fineCents_ = std::isfinite(fineCents) ? std::clamp(fineCents, -100.0, 100.0) : 0.0;
         customLoaded_ = false;
         scaleName_ = "12-TET";
         const double refA4 = a4Hz_ * std::pow(2.0, fineCents_ / 1200.0);
@@ -348,6 +353,10 @@ public:
             const std::string trimmed = line.substr(first);
             if (description.empty() && expectedCount < 0) {
                 description = trimmed;
+                while (!description.empty()
+                       && (description.back() == '\r' || description.back() == ' ' || description.back() == '\t')) {
+                    description.pop_back();
+                }
                 continue;
             }
             if (expectedCount < 0) {
@@ -360,19 +369,30 @@ public:
             // Parse either cents (contains '.') or ratio (a/b or integer)
             const auto tokEnd = trimmed.find_first_of(" \t\r\n");
             const std::string tok = trimmed.substr(0, tokEnd);
+            auto parseFinite = [](const char *s, double &outVal) noexcept -> bool {
+                char *end = nullptr;
+                outVal = std::strtod(s, &end);
+                return end != s && std::isfinite(outVal);
+            };
             if (tok.find('.') != std::string::npos) {
-                cents.push_back(std::atof(tok.c_str()));
+                double cVal = 0.0;
+                if (!parseFinite(tok.c_str(), cVal) || std::abs(cVal) > 120000.0)
+                    return false;
+                cents.push_back(cVal);
             } else {
                 const auto slash = tok.find('/');
                 if (slash != std::string::npos) {
-                    const double num = std::atof(tok.substr(0, slash).c_str());
-                    const double den = std::atof(tok.substr(slash + 1).c_str());
-                    if (num <= 0.0 || den <= 0.0)
+                    double num = 0.0;
+                    double den = 0.0;
+                    if (!parseFinite(tok.substr(0, slash).c_str(), num)
+                        || !parseFinite(tok.substr(slash + 1).c_str(), den)
+                        || num <= 0.0 || den <= 0.0) {
                         return false;
+                    }
                     cents.push_back(1200.0 * std::log2(num / den));
                 } else {
-                    const double val = std::atof(tok.c_str());
-                    if (val <= 0.0)
+                    double val = 0.0;
+                    if (!parseFinite(tok.c_str(), val) || val <= 0.0)
                         return false;
                     cents.push_back(1200.0 * std::log2(val));
                 }
@@ -402,22 +422,26 @@ public:
             }
             if (klines.size() >= 7) {
                 kbmSize = std::atoi(klines[0].c_str());
+                if (kbmSize < 0 || kbmSize > 128)
+                    return false;
                 middleNote = std::clamp(std::atoi(klines[3].c_str()), 0, 127);
                 refNote = std::clamp(std::atoi(klines[4].c_str()), 0, 127);
                 const double parsedHz = std::atof(klines[5].c_str());
-                if (parsedHz >= 20.0 && parsedHz <= 20000.0)
+                if (std::isfinite(parsedHz) && parsedHz >= 20.0 && parsedHz <= 20000.0)
                     refHz = parsedHz;
-                formalOctave = std::max(1, std::atoi(klines[6].c_str()));
+                formalOctave = std::clamp(std::atoi(klines[6].c_str()), 1, expectedCount);
                 for (size_t i = 7; i < klines.size() && static_cast<int>(kbmMap.size()) < kbmSize; ++i) {
                     if (klines[i][0] == 'x' || klines[i][0] == 'X')
                         kbmMap.push_back(-1);
                     else
-                        kbmMap.push_back(std::atoi(klines[i].c_str()));
+                        kbmMap.push_back(std::clamp(std::atoi(klines[i].c_str()), -1, 128));
                 }
             }
         }
 
         const double periodCents = cents.back();
+        if (!std::isfinite(periodCents) || std::abs(periodCents) > 120000.0)
+            return false;
         auto degreeCents = [&](int degree) noexcept -> double {
             const int oct = (degree >= 0) ? (degree / formalOctave) : ((degree - formalOctave + 1) / formalOctave);
             const int rem = degree - oct * formalOctave;
@@ -439,10 +463,15 @@ public:
 
         const double refCents = noteToCents(refNote);
         const double fineMul = std::pow(2.0, fineCents_ / 1200.0);
+        std::array<double, 128> nextHz{};
         for (int n = 0; n < 128; ++n) {
             const double delta = noteToCents(n) - refCents;
-            hz_[static_cast<size_t>(n)] = refHz * fineMul * std::pow(2.0, delta / 1200.0);
+            const double hz = refHz * fineMul * std::pow(2.0, delta / 1200.0);
+            if (!std::isfinite(hz) || hz <= 0.0)
+                return false;
+            nextHz[static_cast<size_t>(n)] = hz;
         }
+        hz_ = nextHz;
         customLoaded_ = true;
         scaleName_ = description.empty() ? "Scala Custom" : description;
         return true;
@@ -476,7 +505,10 @@ public:
             if (lhs.rfind("note ", 0) == 0) {
                 const int idx = std::atoi(lhs.c_str() + 5);
                 if (idx >= 0 && idx < 128) {
-                    parsedCents[static_cast<size_t>(idx)] = std::atof(t.c_str() + eq + 1);
+                    const double cVal = std::atof(t.c_str() + eq + 1);
+                    if (!std::isfinite(cVal) || std::abs(cVal) > 120000.0)
+                        return false;
+                    parsedCents[static_cast<size_t>(idx)] = cVal;
                     foundAny = true;
                 }
             }
@@ -486,8 +518,14 @@ public:
 
         const double refA4 = a4Hz_ * std::pow(2.0, fineCents_ / 1200.0);
         const double c0Hz = refA4 * std::pow(2.0, -69.0 / 12.0);
-        for (int n = 0; n < 128; ++n)
-            hz_[static_cast<size_t>(n)] = c0Hz * std::pow(2.0, parsedCents[static_cast<size_t>(n)] / 1200.0);
+        std::array<double, 128> nextHz{};
+        for (int n = 0; n < 128; ++n) {
+            const double hz = c0Hz * std::pow(2.0, parsedCents[static_cast<size_t>(n)] / 1200.0);
+            if (!std::isfinite(hz) || hz <= 0.0)
+                return false;
+            nextHz[static_cast<size_t>(n)] = hz;
+        }
+        hz_ = nextHz;
         customLoaded_ = true;
         scaleName_ = "TUN Custom";
         return true;
@@ -526,8 +564,10 @@ private:
 // Pure velocity / aftertouch curve shaping (-1 = soft/concave, 0 = linear, +1 = hard/convex).
 inline float shapeCurve01(float x01, float curveNeg1To1) noexcept
 {
+    if (!std::isfinite(x01))
+        return 0.0f;
     const float x = std::clamp(x01, 0.0f, 1.0f);
-    const float c = std::clamp(curveNeg1To1, -1.0f, 1.0f);
+    const float c = std::isfinite(curveNeg1To1) ? std::clamp(curveNeg1To1, -1.0f, 1.0f) : 0.0f;
     if (std::abs(c) < 1e-4f)
         return x;
     const float expVal = std::pow(2.5f, -c);
@@ -746,6 +786,10 @@ struct ExtendedSettings
         if (xml == nullptr || !xml->hasTagName("OpenAMExtendedSettings"))
             return;
 
+        auto clampFinite = [](double v, double lo, double hi, double fallback) noexcept {
+            return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
+        };
+
         rt.zeroLatencyMode = xml->getBoolAttribute("zeroLatencyMode", rt.zeroLatencyMode);
         rt.realtimeQuality = std::clamp(xml->getIntAttribute("realtimeQuality", rt.realtimeQuality), 0, 2);
         rt.offlineQuality = std::clamp(xml->getIntAttribute("offlineQuality", rt.offlineQuality), 0, 2);
@@ -755,16 +799,16 @@ struct ExtendedSettings
         rt.multicoreEnabled = xml->getBoolAttribute("multicoreEnabled", rt.multicoreEnabled);
         useOpenGl = xml->getBoolAttribute("useOpenGl", useOpenGl);
         rt.limiterMode = std::clamp(xml->getIntAttribute("limiterMode", rt.limiterMode), 0, 3);
-        rt.limiterCeilingDb = static_cast<float>(std::clamp(xml->getDoubleAttribute("limiterCeilingDb", rt.limiterCeilingDb), -12.0, 0.0));
-        rt.masterVolumeDb = static_cast<float>(std::clamp(xml->getDoubleAttribute("masterVolumeDb", rt.masterVolumeDb), -60.0, 12.0));
+        rt.limiterCeilingDb = static_cast<float>(clampFinite(xml->getDoubleAttribute("limiterCeilingDb", rt.limiterCeilingDb), -12.0, 0.0, rt.limiterCeilingDb));
+        rt.masterVolumeDb = static_cast<float>(clampFinite(xml->getDoubleAttribute("masterVolumeDb", rt.masterVolumeDb), -60.0, 12.0, rt.masterVolumeDb));
         rt.lockMasterSection = xml->getBoolAttribute("lockMasterSection", rt.lockMasterSection);
         rt.midiOutEnabled = xml->getBoolAttribute("midiOutEnabled", rt.midiOutEnabled);
         rt.nrpnEnabled = xml->getBoolAttribute("nrpnEnabled", rt.nrpnEnabled);
 
         rt.ignoreProgramChange = xml->getBoolAttribute("ignoreProgramChange", rt.ignoreProgramChange);
         rt.midiChannelFilter = std::clamp(xml->getIntAttribute("midiChannelFilter", rt.midiChannelFilter), 0, 16);
-        rt.velocityCurve = static_cast<float>(std::clamp(xml->getDoubleAttribute("velocityCurve", rt.velocityCurve), -1.0, 1.0));
-        rt.aftertouchCurve = static_cast<float>(std::clamp(xml->getDoubleAttribute("aftertouchCurve", rt.aftertouchCurve), -1.0, 1.0));
+        rt.velocityCurve = static_cast<float>(clampFinite(xml->getDoubleAttribute("velocityCurve", rt.velocityCurve), -1.0, 1.0, rt.velocityCurve));
+        rt.aftertouchCurve = static_cast<float>(clampFinite(xml->getDoubleAttribute("aftertouchCurve", rt.aftertouchCurve), -1.0, 1.0, rt.aftertouchCurve));
         rt.sustainInverted = xml->getBoolAttribute("sustainInverted", rt.sustainInverted);
         rt.pitchBendRangeOverride = std::clamp(xml->getIntAttribute("pitchBendRangeOverride", rt.pitchBendRangeOverride), 0, 48);
         rt.mpeEnabled = xml->getBoolAttribute("mpeEnabled", rt.mpeEnabled);
@@ -772,22 +816,22 @@ struct ExtendedSettings
         rt.mpeMemberChannels = std::clamp(xml->getIntAttribute("mpeMemberChannels", rt.mpeMemberChannels), 1, 15);
         rt.mpePitchBendRange = std::clamp(xml->getIntAttribute("mpePitchBendRange", rt.mpePitchBendRange), 1, 96);
 
-        rt.masterTuneA4Hz = std::clamp(xml->getDoubleAttribute("masterTuneA4Hz", rt.masterTuneA4Hz), 415.0, 466.0);
-        rt.masterTuneCents = std::clamp(xml->getDoubleAttribute("masterTuneCents", rt.masterTuneCents), -100.0, 100.0);
+        rt.masterTuneA4Hz = clampFinite(xml->getDoubleAttribute("masterTuneA4Hz", rt.masterTuneA4Hz), 415.0, 466.0, rt.masterTuneA4Hz);
+        rt.masterTuneCents = clampFinite(xml->getDoubleAttribute("masterTuneCents", rt.masterTuneCents), -100.0, 100.0, rt.masterTuneCents);
         rt.polyphonyLimit = std::clamp(xml->getIntAttribute("polyphonyLimit", rt.polyphonyLimit), 0, 64);
         rt.voiceStealPriority = std::clamp(xml->getIntAttribute("voiceStealPriority", rt.voiceStealPriority), 0, 3);
         rt.notePriority = std::clamp(xml->getIntAttribute("notePriority", rt.notePriority), 0, 2);
         rt.scaleLockRoot = std::clamp(xml->getIntAttribute("scaleLockRoot", rt.scaleLockRoot), 0, 11);
         rt.scaleLockType = std::clamp(xml->getIntAttribute("scaleLockType", rt.scaleLockType), 0, 11);
-        rt.vintageDrift = static_cast<float>(std::clamp(xml->getDoubleAttribute("vintageDrift", rt.vintageDrift), 0.0, 1.0));
-        rt.voiceSpread = static_cast<float>(std::clamp(xml->getDoubleAttribute("voiceSpread", rt.voiceSpread), 0.0, 1.0));
+        rt.vintageDrift = static_cast<float>(clampFinite(xml->getDoubleAttribute("vintageDrift", rt.vintageDrift), 0.0, 1.0, rt.vintageDrift));
+        rt.voiceSpread = static_cast<float>(clampFinite(xml->getDoubleAttribute("voiceSpread", rt.voiceSpread), 0.0, 1.0, rt.voiceSpread));
         rt.authenticDac = xml->getBoolAttribute("authenticDac", rt.authenticDac);
         sclFilePath = xml->getStringAttribute("sclFilePath", sclFilePath);
         kbmFilePath = xml->getStringAttribute("kbmFilePath", kbmFilePath);
         tunFilePath = xml->getStringAttribute("tunFilePath", tunFilePath);
 
         qwertyCaptureEnabled = xml->getBoolAttribute("qwertyCaptureEnabled", qwertyCaptureEnabled);
-        uiScale = static_cast<float>(std::clamp(xml->getDoubleAttribute("uiScale", uiScale), 0.4, 2.0));
+        uiScale = static_cast<float>(clampFinite(xml->getDoubleAttribute("uiScale", uiScale), 0.4, 2.0, uiScale));
         theme = static_cast<UiTheme>(std::clamp(xml->getIntAttribute("theme", static_cast<int>(theme)), 0, 2));
         scrollWheelEnabled = xml->getBoolAttribute("scrollWheelEnabled", scrollWheelEnabled);
         tooltipsEnabled = xml->getBoolAttribute("tooltipsEnabled", tooltipsEnabled);
@@ -807,7 +851,7 @@ struct ExtendedSettings
                     continue;
                 auto &m = macros[static_cast<size_t>(idx)];
                 m.name = mEl->getStringAttribute("name", "Macro " + juce::String(idx + 1));
-                m.value = static_cast<float>(std::clamp(mEl->getDoubleAttribute("value", 0.0), 0.0, 1.0));
+                m.value = static_cast<float>(clampFinite(mEl->getDoubleAttribute("value", 0.0), 0.0, 1.0, 0.0));
                 for (auto &tgt : m.targets)
                     tgt = {};
                 for (auto *tEl : mEl->getChildIterator()) {
@@ -818,7 +862,7 @@ struct ExtendedSettings
                         continue;
                     auto &tgt = m.targets[static_cast<size_t>(slot)];
                     tgt.paramId = tEl->getStringAttribute("paramId");
-                    tgt.depth = static_cast<float>(std::clamp(tEl->getDoubleAttribute("depth", 0.0), -1.0, 1.0));
+                    tgt.depth = static_cast<float>(clampFinite(tEl->getDoubleAttribute("depth", 0.0), -1.0, 1.0, 0.0));
                     tgt.bipolar = tEl->getBoolAttribute("bipolar", false);
                 }
             }
@@ -832,16 +876,25 @@ struct ExtendedSettings
             .getChildFile("extended-preferences.xml");
     }
 
+    static juce::String prefsLockName(const juce::File &f)
+    {
+        return "OpenAMSuite_Prefs_" + juce::String::toHexString(
+                   static_cast<juce::int64>(f.getFullPathName().hashCode64()));
+    }
+
     bool saveDefaults(const juce::String &pluginFolderName, const juce::File &overrideFile = {}) const
     {
         const juce::File f = (overrideFile != juce::File()) ? overrideFile : defaultsFile(pluginFolderName);
-        f.getParentDirectory().createDirectory();
+        if (f == juce::File())
+            return false;
+        const auto parent = f.getParentDirectory();
+        if (!parent.isDirectory() && !parent.createDirectory().wasOk())
+            return false;
         auto xml = toXml();
         if (xml == nullptr)
             return false;
         const auto text = xml->toString();
-        juce::InterProcessLock lock("OpenAMSuite_Prefs_" + juce::String::toHexString(
-                                        static_cast<juce::int64>(f.getFullPathName().hashCode64())));
+        juce::InterProcessLock lock(prefsLockName(f));
         if (!lock.enter(250))
             return false;
         juce::TemporaryFile tmp(f);
@@ -852,14 +905,16 @@ struct ExtendedSettings
 
     bool loadDefaults(const juce::String &pluginFolderName, const juce::File &overrideFile = {})
     {
+        static constexpr juce::int64 kMaxPrefsBytes = 4LL * 1024LL * 1024LL;
         const juce::File f = (overrideFile != juce::File()) ? overrideFile : defaultsFile(pluginFolderName);
+        if (f == juce::File())
+            return false;
         juce::String text;
         {
-            juce::InterProcessLock lock("OpenAMSuite_Prefs_" + juce::String::toHexString(
-                                            static_cast<juce::int64>(f.getFullPathName().hashCode64())));
+            juce::InterProcessLock lock(prefsLockName(f));
             if (!lock.enter(250))
                 return false;
-            if (!f.existsAsFile())
+            if (!f.existsAsFile() || f.getSize() > kMaxPrefsBytes)
                 return false;
             text = f.loadFileAsString();
         }

@@ -41,8 +41,21 @@ public:
     }
 };
 
+void setParamInt(OpenAMVirusClassicProcessor& p, const char* id, int val) {
+    auto* param = p.apvts().getParameter(id);
+    check(param != nullptr, id);
+    if (param != nullptr)
+        param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(val)));
+}
+
 void pumpBlock(OpenAMVirusClassicProcessor& p, juce::MidiBuffer* midi = nullptr) {
+    auto settings = p.getExtendedSettings();
+    if (settings.rt.midiOutEnabled) {
+        settings.rt.midiOutEnabled = false;
+        p.applyExtendedSettings(settings);
+    }
     juce::AudioBuffer<float> buf(2, 128);
+    buf.clear();
     juce::MidiBuffer m;
     if (midi != nullptr)
         m = *midi;
@@ -223,22 +236,53 @@ void testParamLockingSysexAndStateRoundTrip() {
           "Locked parameter still responds to live MIDI CC");
     p1.midiCc().clearOverride("cutoff1");
 
-    // SysEx round-trip preserves byte[0]=0x07 and reserved bytes + Reverb/Delay shared-byte guard
-    auto* drMode = p1.apvts().getParameter("delay_rev_mode");
-    auto* dTime = p1.apvts().getParameter("delay_time");
-    auto* rDecay = p1.apvts().getParameter("reverb_decay");
-    drMode->setValueNotifyingHost(drMode->convertTo0to1(1.0f)); // Delay mode
-    dTime->setValueNotifyingHost(dTime->convertTo0to1(88.0f));
-    rDecay->setValueNotifyingHost(rDecay->convertTo0to1(21.0f));
+    // SysEx round-trip preserves byte[0]=0x07 and reserved bytes + shared PageA #114..#118 guard
+    setParamInt(p1, "delay_time", 88);
+    setParamInt(p1, "delay_feedback", 41);
+    setParamInt(p1, "delay_rate", 27);
+    setParamInt(p1, "delay_depth", 63);
+    setParamInt(p1, "delay_lfo_shape", 3);
+    setParamInt(p1, "reverb_predelay", 19);
+    setParamInt(p1, "reverb_feedback", 52);
+    setParamInt(p1, "reverb_decay", 94);
+    setParamInt(p1, "reverb_type", 2);
+    setParamInt(p1, "reverb_damping", 77);
+
+    setParamInt(p1, "delay_rev_mode", 2); // Reverb mode
+    std::array<uint8_t, 256> revDump{};
+    p1.exportSingleDumpBytes(revDump);
+    check(revDump[114] == 19u && revDump[115] == 52u && revDump[116] == 94u &&
+              revDump[117] == 2u && revDump[118] == 77u,
+          "Reverb mode export writes reverb #114..#118 without delay clobber");
+
+    setParamInt(p1, "delay_rev_mode", 1); // Delay mode
     std::array<uint8_t, 256> dump{};
     p1.exportSingleDumpBytes(dump);
     check(dump[0] == 0x07u, "Exported single preserves OS 4.90 version byte 0x07");
-    check(dump[114] == 88u, "Delay mode export writes delay_time without reverb_decay clobber");
+    check(dump[114] == 88u && dump[115] == 41u && dump[116] == 27u &&
+              dump[117] == 63u && dump[118] == 3u,
+          "Delay mode export writes delay #114..#118 without reverb clobber");
     const auto syx = virusclassic::buildSingleDumpSysex(1, 0, dump.data());
     check(syx.size() == 267, "Single dump SysEx is 267 bytes");
     const auto parsed = virusclassic::parseSingleDumpsFromSysex(syx.data(), syx.size());
     check(parsed.size() == 1 && parsed[0][0] == 0x07u && parsed[0][114] == 88u,
           "SysEx round-trip parses 267-byte dump verbatim");
+
+    auto badChecksum = syx;
+    badChecksum[265] ^= 0x01u;
+    check(virusclassic::parseSingleDumpsFromSysex(badChecksum.data(), badChecksum.size()).empty(),
+          "267-byte single dump with bad checksum is rejected");
+    auto badHighBit = syx;
+    badHighBit[20] |= 0x80u;
+    check(virusclassic::parseSingleDumpsFromSysex(badHighBit.data(), badHighBit.size()).empty(),
+          "267-byte single dump with non-7-bit payload byte is rejected");
+
+    auto virusADump = dump;
+    virusADump[0] = 0x01u;
+    const auto virusASyx = virusclassic::buildSingleDumpSysex(1, 2, virusADump.data());
+    const auto parsedA = virusclassic::parseSingleDumpsWithAddressFromSysex(virusASyx.data(), virusASyx.size());
+    check(parsedA.size() == 1 && parsedA[0].data[0] == 0x01u && parsedA[0].bank == 1u && parsedA[0].program == 2u,
+          "Single dump parser accepts ver < 5 (Virus A) with address");
 
     // SysEx import respects locked cutoff1
     auto modDump = dump;
@@ -284,6 +328,331 @@ void testParamLockingSysexAndStateRoundTrip() {
     tmpBin.deleteFile();
 }
 
+void testOs490ParamsDeepEditAndUserBanks() {
+    OpenAMVirusClassicProcessor proc;
+    proc.prepareToPlay(48000.0, 128);
+    check(virusclassic::paramSpecs().size() == 217u, "OS 4.90 paramSpecs has 217 parameters");
+    check(std::strcmp(virusclassic::kClockDivNames[16], "3/4") == 0, "kClockDivNames[16] is 3/4");
+    const auto* drModeSpec = virusclassic::findParamSpec("delay_rev_mode");
+    check(drModeSpec != nullptr && drModeSpec->numChoices == 26 && drModeSpec->maxVal == 25 &&
+              std::strcmp(virusclassic::kDelayReverbModeNames[25], "Pattern 5+5") == 0,
+          "delay_rev_mode has 26 verified OS 4.90 entries (0..25)");
+    check(std::strcmp(virusclassic::kModSourceNames[19], "AmpEnv") == 0 &&
+              std::strcmp(virusclassic::kModSourceNames[20], "FiltEnv") == 0 &&
+              std::strcmp(virusclassic::kModSourceNames[21], "Lfo 1") == 0 &&
+              std::strcmp(virusclassic::kModSourceNames[26], "Keyflw") == 0 &&
+              std::strcmp(virusclassic::kModSourceNames[27], "Random") == 0,
+          "kModSourceNames[19..27] matches live OS 4.90 ordering");
+
+    static constexpr const char* kRemovedIds[] = {
+        "pure_tuning", "eq_mode", "eq_low_freq", "eq_low_gain", "eq_mid_freq", "eq_mid_gain",
+        "eq_mid_q", "eq_high_freq", "eq_high_gain", "vocoder_mod_off", "vocoder_mod_spd",
+        "vocoder_mod_q", "vocoder_balance", "vocoder_spec", "vocoder_atk", "vocoder_rel",
+        "mod4_src", "mod4_dst1", "mod4_amt1", "mod5_src", "mod5_dst1", "mod5_amt1",
+        "mod6_src", "mod6_dst1", "mod6_amt1"
+    };
+    bool allRemovedAbsent = true;
+    for (const char* id : kRemovedIds) {
+        if (proc.apvts().getParameter(id) != nullptr || virusclassic::findParamSpec(id) != nullptr)
+            allRemovedAbsent = false;
+    }
+    check(allRemovedAbsent, "All 25 non-existent Virus C/TI parameter IDs are removed");
+
+    static constexpr const char* kAddedIds[] = {
+        "reverb_feedback", "flt1_env_pol", "flt2_env_pol", "cutoff_link", "flt_keyfollow_base",
+        "vel_osc1_shape", "vel_osc2_shape", "vel_pw", "vel_fm_amt", "vel_flt1_env",
+        "vel_flt2_env", "vel_reso1", "vel_reso2", "second_out_bal", "vel_volume",
+        "vel_panorama", "mod3_dst2", "mod3_amt2", "mod3_dst3", "mod3_amt3",
+        "distortion_curve", "distortion_int", "category1", "category2"
+    };
+    bool allAddedPresent = true;
+    for (const char* id : kAddedIds) {
+        if (proc.apvts().getParameter(id) == nullptr || virusclassic::findParamSpec(id) == nullptr)
+            allAddedPresent = false;
+    }
+    check(allAddedPresent, "All 24 verified OS 4.90 parameter IDs are present");
+
+    const auto* lfo3Amt = virusclassic::findParamSpec("lfo3_amt");
+    check(lfo3Amt != nullptr && !lfo3Amt->bipolar && lfo3Amt->defaultVal == 0,
+          "lfo3_amt is unipolar with default 0");
+    const auto* outSel = virusclassic::findParamSpec("output_select");
+    check(outSel != nullptr && outSel->page == virusclassic::ParamPage::PageC &&
+              outSel->index == virusclassic::kPageCSecondOutSel && outSel->defaultVal == 0,
+          "output_select maps to PageC #45 with default 0");
+    const auto* phaserMode = virusclassic::findParamSpec("phaser_mode");
+    check(phaserMode != nullptr && phaserMode->defaultVal == 3 && phaserMode->numChoices == 6,
+          "phaser_mode is 6-stage 0-based with default 3");
+    const auto* osc3Mode = virusclassic::findParamSpec("osc3_mode");
+    check(osc3Mode != nullptr && osc3Mode->minVal == 0 && osc3Mode->maxVal == 67 &&
+              virusclassic::formatParamValue(*osc3Mode, 67) == "Wave 63",
+          "osc3_mode spans 0..67 and formats Wave 63");
+
+    // Toast sequence counter increments even for repeated identical messages
+    proc.setStatusToast("Same");
+    const uint64_t seq1 = proc.getStatusToastSeq();
+    proc.setStatusToast("Same");
+    check(proc.getStatusToastSeq() == seq1 + 1u, "Repeated identical status toast increments sequence");
+
+    // mutatePatch honors locks
+    setParamInt(proc, "cutoff1", 42);
+    proc.midiCc().setLocked("cutoff1", true);
+    proc.mutatePatch(0.20f);
+    check(juce::roundToInt(proc.apvts().getRawParameterValue("cutoff1")->load()) == 42,
+          "mutatePatch preserves locked cutoff1");
+
+    // captureCurrentEditBuffer reads live Single edit buffer (sysRam[0..255]) first, not stale ROM preset slot.
+    proc.selectBankAndProgram(0, 0, false);
+    pumpBlock(proc);
+    proc.forceRenderBoardMs(80);
+    std::array<uint8_t, 256> ebBefore{};
+    proc.captureCurrentEditBufferForTest(ebBefore.data());
+    const uint8_t targetNoiseColor = (ebBefore[39] == 101u) ? 55u : 101u;
+    juce::MidiBuffer editMidi;
+    editMidi.addEvent(juce::MidiMessage::controllerEvent(1, 39, targetNoiseColor), 0); // PageA #39 Noise Color
+    pumpBlock(proc, &editMidi);
+    proc.forceRenderBoardMs(80);
+    std::array<uint8_t, 256> ebAfter{};
+    proc.captureCurrentEditBufferForTest(ebAfter.data());
+    check(ebAfter[39] == targetNoiseColor, "captureCurrentEditBuffer reads live edit buffer first");
+
+    // >= 24 locked parameters finish pendingReassertLocks_ across consecutive audio blocks (no infinite loop).
+    const auto& specs = virusclassic::paramSpecs();
+    int lockedCount = 0;
+    for (const auto& s : specs) {
+        if (s.page != virusclassic::ParamPage::PageA || virusclassic::isSharedReverbParam(s) ||
+            virusclassic::isSharedDelayParam(s))
+            continue;
+        proc.midiCc().setLocked(s.id, true);
+        if (++lockedCount >= 30)
+            break;
+    }
+    proc.selectBankAndProgram(0, 1, true);
+    pumpBlock(proc);
+    const bool stillPendingAfter1 = proc.hasPendingLockReassertForTest();
+    for (int i = 0; i < 4; ++i)
+        pumpBlock(proc);
+    check(lockedCount == 30 && stillPendingAfter1 && !proc.hasPendingLockReassertForTest(),
+          "30 locked parameters finish pendingReassertLocks_ across audio blocks");
+
+    // Multi-mode switching (bank 8 <-> bank 0)
+    proc.selectBankAndProgram(8, 0, true);
+    pumpBlock(proc);
+    check(proc.getCurrentProgram() == 0, "Multi-mode bank switch selects program 0");
+    proc.selectBankAndProgram(0, 0, true);
+    pumpBlock(proc);
+
+    // User-bank CRUD persistence & path-traversal rejection (isolated temp root)
+    check(proc.createUserPatchBank("TestBank"), "createUserPatchBank succeeds");
+    check(proc.saveCurrentPatchToUserBank("MyLead", "Lead", "user_TestBank"),
+          "saveCurrentPatchToUserBank persists patch");
+    check(!proc.saveCurrentPatchToUserBank("Bad", "Lead", "user_../escape"),
+          "saveCurrentPatchToUserBank rejects path traversal");
+    check(!proc.saveCurrentPatchToUserBank("Bad", "Lead", "user_a/b"),
+          "saveCurrentPatchToUserBank rejects path separator");
+    check(!proc.saveCurrentPatchToUserBank("Bad", "Lead", "user_a\\b"),
+          "saveCurrentPatchToUserBank rejects backslash separator");
+    check(!proc.saveCurrentPatchToUserBank("Bad", "Lead", "user_.."),
+          "saveCurrentPatchToUserBank rejects dot-dot bank");
+    check(!proc.saveCurrentPatchToUserBank("Bad", "Lead", "user_."),
+          "saveCurrentPatchToUserBank rejects dot bank");
+    check(!proc.saveCurrentPatchToUserBank("Bad", "Lead", "other_bank"),
+          "saveCurrentPatchToUserBank rejects non-user_ prefix");
+    check(!proc.createUserPatchBank(".."), "createUserPatchBank rejects dot-dot name");
+    check(!proc.deleteUserPatchBank("user_."), "deleteUserPatchBank rejects dot bank");
+    check(proc.renameUserPatchBank("user_TestBank", "RenamedBank"), "renameUserPatchBank succeeds");
+    check(!proc.renameUserPatchBank("user_../escape", "Nope"), "renameUserPatchBank rejects traversal");
+    check(proc.getUserBanksRoot().getChildFile("RenamedBank").getChildFile("MyLead.syx").existsAsFile(),
+          "Saved user patch persists across bank rename");
+    check(proc.duplicateUserPatchBank("user_RenamedBank"), "duplicateUserPatchBank succeeds");
+    check(!proc.deleteUserPatchBank("user_../escape"), "deleteUserPatchBank rejects traversal");
+    check(proc.deleteUserPatchBank("user_RenamedBank"), "deleteUserPatchBank removes renamed bank");
+    check(proc.deleteUserPatchBank("user_RenamedBank Copy"), "deleteUserPatchBank removes duplicated bank");
+
+    // Overwriting a custom-category user patch with a standard category or "Off" clears customCategory
+    check(proc.saveCurrentPatchToUserBank("CatPatch", "MyCustomCat", "user_User"),
+          "saveCurrentPatchToUserBank writes custom-category patch");
+    const auto catUri = proc.getUserBanksRoot().getChildFile("User").getChildFile("CatPatch.syx").getFullPathName();
+    check(proc.patchManager().metadataFor(catUri).customCategory == "MyCustomCat",
+          "Custom category stored in metadata overlay");
+    check(proc.saveCurrentPatchToUserBank("CatPatch", "Lead", "user_User"),
+          "Overwrite custom-category patch with standard category");
+    check(proc.patchManager().metadataFor(catUri).customCategory.isEmpty(),
+          "Overwriting with standard category clears stale customCategory");
+    check(proc.saveCurrentPatchToUserBank("CatPatch", "AnotherCustom", "user_User"),
+          "Restore custom category before Off overwrite");
+    check(proc.saveCurrentPatchToUserBank("CatPatch", "Off", "user_User"),
+          "Overwrite custom-category patch with Off");
+    check(proc.patchManager().metadataFor(catUri).customCategory.isEmpty(),
+          "Overwriting with Off clears stale customCategory");
+    check(proc.deleteUserPatchBank("user_User"), "Cleanup user_User bank after category checks");
+
+    // Editor honors qwertyCaptureEnabled=false default, clamps oversized saved size, and keeps Deep Edit tabs valid
+    check(!proc.getExtendedSettings().qwertyCaptureEnabled, "qwertyCaptureEnabled defaults to false");
+    proc.setSavedEditorSize(9999, 9999);
+    std::unique_ptr<OpenAMVirusClassicEditor> ed(static_cast<OpenAMVirusClassicEditor*>(proc.createEditor()));
+    check(ed->getWidth() <= 2760 && ed->getHeight() <= 1140, "Oversized saved editor size is clamped");
+    if (const auto* disp = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) {
+        if (disp->userArea.getWidth() >= 920 && disp->userArea.getHeight() >= 380) {
+            check(ed->getWidth() <= disp->userArea.getWidth() &&
+                      ed->getHeight() <= disp->userArea.getHeight(),
+                  "Restored editor size is clamped to display userArea");
+        }
+    }
+    check(!ed->keyStateChanged(true), "Disabled QWERTY capture does not swallow keyStateChanged");
+
+    bool allKnobsValid = true;
+    for (const auto& kd : virusclassic::ui::knobDefs()) {
+        if (proc.apvts().getParameter(kd.paramId) == nullptr)
+            allKnobsValid = false;
+    }
+    check(allKnobsValid && virusclassic::ui::knobDefs().size() == 32u,
+          "All 32 front-panel knob param IDs exist in APVTS");
+
+    ed->setSize(1840, 760);
+    ed->panel().setDrawerMode(virusclassic::ui::VirusClassicPanel::DrawerMode::DeepEdit);
+    for (int t = 0; t < 6; ++t) {
+        ed->panel().setDeepEditTab(t);
+        const auto errs = ed->panel().verifyLayoutInvariants();
+        for (const auto& e : errs)
+            std::printf("DEEP TAB %d INVARIANT FAIL: %s\n", t, e.toRawUTF8());
+        check(errs.empty(), "Deep Edit tab layout has zero overlaps or OOB");
+    }
+}
+
+void testReviewFixups() {
+    OpenAMVirusClassicProcessor proc;
+    proc.prepareToPlay(48000.0, 128);
+    proc.selectBankAndProgram(0, 0, false);
+    pumpBlock(proc);
+    proc.forceRenderBoardMs(80);
+
+    // Non-standalone metronome is a strict no-op (no writes to audio or singleton state).
+    auto& bridge = suite::StandaloneAudioBridge::instance();
+    check(!bridge.isStandaloneRuntime(), "Test host is not standalone runtime");
+    float silentL[16]{};
+    float silentR[16]{};
+    bridge.mixMetronomeIfEnabled(silentL, silentR, 16, 48000.0);
+    bool allZero = true;
+    for (int i = 0; i < 16; ++i)
+        allZero = allZero && silentL[i] == 0.0f && silentR[i] == 0.0f;
+    check(allZero, "mixMetronomeIfEnabled leaves audio untouched outside standalone");
+
+    // nrpnEnabled=false gates Virus SysEx parameter changes but passes Page A CC 38/98/99.
+    auto settings = proc.getExtendedSettings();
+    settings.rt.nrpnEnabled = false;
+    proc.applyExtendedSettings(settings);
+    std::array<uint8_t, 256> eb0{};
+    proc.captureCurrentEditBufferForTest(eb0.data());
+    const uint8_t targetNoise = (eb0[39] == 77u) ? 33u : 77u;
+    const uint8_t targetRing = (eb0[38] == 88u) ? 22u : 88u;
+    const uint8_t targetDetune = (eb0[98] == 66u) ? 14u : 66u;
+    uint8_t syx[11]{};
+    const int syxLen = virusclassic::buildParamChangeSysex(virusclassic::ParamPage::PageA, 0x40u, 39u, targetNoise, syx);
+    juce::MidiBuffer midi;
+    midi.addEvent(syx, syxLen, 0);
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 38, targetRing), 1);
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 98, targetDetune), 2);
+    pumpBlock(proc, &midi);
+    proc.forceRenderBoardMs(80);
+    std::array<uint8_t, 256> eb1{};
+    proc.captureCurrentEditBufferForTest(eb1.data());
+    check(eb1[39] == eb0[39], "nrpnEnabled=false blocks Virus SysEx param change");
+    check(eb1[38] == targetRing && eb1[98] == targetDetune,
+          "nrpnEnabled=false preserves live Page A CC 38 (RingMod) and CC 98 (Unison Detune)");
+
+    // patchLabelSeq_ increments on user save, same-slot MIDI PC, revert, and undo.
+    const uint64_t lbl0 = proc.getPatchLabelSeq();
+    check(proc.saveCurrentPatchToUserBank("LabelTest", "Lead", "user_Label"), "Save user patch for label seq test");
+    const uint64_t lbl1 = proc.getPatchLabelSeq();
+    check(lbl1 > lbl0 && proc.getCurrentPatchLabel().startsWith("[USR] "),
+          "User patch save advances patchLabelSeq_");
+    juce::MidiBuffer pcMidi;
+    pcMidi.addEvent(juce::MidiMessage::programChange(1, 0), 0);
+    pumpBlock(proc, &pcMidi);
+    const uint64_t lbl2 = proc.getPatchLabelSeq();
+    check(lbl2 > lbl1 && !proc.getCurrentPatchLabel().startsWith("[USR] "),
+          "Same-slot MIDI PC clears user label and advances patchLabelSeq_");
+    proc.revertCurrentPatch();
+    const uint64_t lbl3 = proc.getPatchLabelSeq();
+    check(lbl3 > lbl2, "revertCurrentPatch advances patchLabelSeq_");
+    check(proc.performUndo() && proc.getPatchLabelSeq() > lbl3,
+          "performUndo advances patchLabelSeq_");
+    check(proc.deleteUserPatchBank("user_Label"), "Cleanup user_Label bank");
+
+    // Full SysEx ring: applySingleDumpBytes and importSysexFile fail without mutating APVTS/edit buffer.
+    pumpBlock(proc);
+    std::array<uint8_t, 256> baseDump{};
+    proc.exportSingleDumpBytes(baseDump);
+    bool saturated = false;
+    for (int i = 0; i < 32; ++i) {
+        if (!proc.applySingleDumpBytes(baseDump.data(), false)) {
+            saturated = true;
+            break;
+        }
+    }
+    check(saturated, "SysEx ring saturates after rapid enqueues");
+    const auto* ringSpec = virusclassic::findParamSpec("ringmod_vol");
+    const int ringBefore = juce::roundToInt(proc.apvts().getRawParameterValue("ringmod_vol")->load());
+    std::array<uint8_t, 256> mutated = baseDump;
+    mutated[ringSpec->index] = static_cast<uint8_t>((ringBefore + 19) & 0x7F);
+    check(!proc.applySingleDumpBytes(mutated.data(), false),
+          "applySingleDumpBytes returns false when SysEx ring is full");
+    check(juce::roundToInt(proc.apvts().getRawParameterValue("ringmod_vol")->load()) == ringBefore,
+          "Failed applySingleDumpBytes leaves APVTS unchanged");
+    std::array<uint8_t, 256> afterFailDump{};
+    proc.exportSingleDumpBytes(afterFailDump);
+    check(afterFailDump[ringSpec->index] == static_cast<uint8_t>(ringBefore),
+          "Failed applySingleDumpBytes leaves savedEditBuffer_ unchanged");
+    const auto tmpSyx = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                            .getChildFile("openam_vc_full_ring_test.syx");
+    const auto frame = virusclassic::buildSingleDumpSysex(0x00u, 0x40u, mutated.data());
+    check(suite::LastSessionState::writeFileAtomic(tmpSyx, frame.data(), frame.size()),
+          "Shared writeFileAtomic writes temp .syx");
+    juce::String importStatus;
+    check(!proc.importSysexFile(tmpSyx, &importStatus) && !proc.getStatusToast().startsWith("Imported "),
+          "importSysexFile propagates false and error toast when ring is full");
+    tmpSyx.deleteFile();
+    pumpBlock(proc);
+
+    // Relative customRomPath in state XML is ignored safely without asserting or dropping bundled ROM.
+    juce::MemoryBlock stateMb;
+    proc.getStateInformation(stateMb);
+    std::unique_ptr<juce::XmlElement> xml(juce::AudioProcessor::getXmlFromBinary(stateMb.getData(),
+                                                                                  static_cast<int>(stateMb.getSize())));
+    check(xml != nullptr, "State XML decoded for relative-path check");
+    if (xml != nullptr) {
+        xml->setAttribute("customRomPath", "relative/nonexistent.bin");
+        juce::MemoryBlock patched;
+        juce::AudioProcessor::copyXmlToBinary(*xml, patched);
+        proc.setStateInformation(patched.getData(), static_cast<int>(patched.getSize()));
+        check(proc.isUsingBundledRom(), "Relative customRomPath in state is ignored");
+    }
+
+    // Settings dialog enables Open User Banks Folder and Rescan .syx Banks callbacks.
+    std::unique_ptr<OpenAMVirusClassicEditor> ed(static_cast<OpenAMVirusClassicEditor*>(proc.createEditor()));
+    ed->setSettingsOverlayVisible(true);
+    auto findEnabledBtn = [](auto&& self, juce::Component& root, const juce::String& text) -> bool {
+        if (auto* tb = dynamic_cast<juce::TextButton*>(&root); tb != nullptr && tb->getButtonText() == text)
+            return tb->isEnabled();
+        if (auto* tc = dynamic_cast<juce::TabbedComponent*>(&root)) {
+            for (int t = 0; t < tc->getNumTabs(); ++t) {
+                if (auto* content = tc->getTabContentComponent(t); content != nullptr && self(self, *content, text))
+                    return true;
+            }
+        }
+        for (int i = 0; i < root.getNumChildComponents(); ++i) {
+            if (self(self, *root.getChildComponent(i), text))
+                return true;
+        }
+        return false;
+    };
+    check(findEnabledBtn(findEnabledBtn, *ed, "Open User Banks Folder"),
+          "Open User Banks Folder button is enabled in Settings");
+    check(findEnabledBtn(findEnabledBtn, *ed, "Rescan .syx Banks"),
+          "Rescan .syx Banks button is enabled in Settings");
+    ed->setSettingsOverlayVisible(false);
+}
+
 } // namespace
 
 int main() {
@@ -292,6 +661,8 @@ int main() {
     testWheelsAndPanic();
     testContextMenuAndGestures();
     testParamLockingSysexAndStateRoundTrip();
+    testOs490ParamsDeepEditAndUserBanks();
+    testReviewFixups();
     std::printf("test_virusclassic_ui: %d checks, %d failures (%s)\n",
                 gChecks, gFails, gFails == 0 ? "PASS" : "FAIL");
     return gFails == 0 ? 0 : 1;

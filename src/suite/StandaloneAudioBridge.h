@@ -3,8 +3,10 @@
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <memory>
 #include <mutex>
 
 namespace suite
@@ -83,7 +85,7 @@ public:
         if (dev == nullptr)
             return 0.0;
         const double sr = dev->getCurrentSampleRate();
-        if (sr <= 0.0)
+        if (!std::isfinite(sr) || sr <= 0.0)
             return 0.0;
         const double totalSamples = static_cast<double>(dev->getCurrentBufferSizeSamples())
                                   + static_cast<double>(dev->getOutputLatencyInSamples())
@@ -121,18 +123,21 @@ public:
     bool startRecordingWav(const juce::File &destFile, double sampleRate, int numChannels = 2)
     {
         stopRecordingWav();
-        if (sampleRate <= 0.0)
+        if (!std::isfinite(sampleRate) || sampleRate <= 0.0 || destFile == juce::File())
             return false;
-        destFile.getParentDirectory().createDirectory();
-        destFile.deleteFile();
-        std::unique_ptr<juce::OutputStream> stream(destFile.createOutputStream());
+        const auto parent = destFile.getParentDirectory();
+        if (!parent.isDirectory() && !parent.createDirectory().wasOk())
+            return false;
+        auto tempFile = std::make_unique<juce::TemporaryFile>(destFile);
+        std::unique_ptr<juce::OutputStream> stream(tempFile->getFile().createOutputStream());
         if (stream == nullptr)
             return false;
 
+        const int clampedChannels = std::clamp(numChannels, 1, 2);
         juce::WavAudioFormat wav;
         const auto opts = juce::AudioFormatWriterOptions()
                               .withSampleRate(sampleRate)
-                              .withNumChannels(std::clamp(numChannels, 1, 2))
+                              .withNumChannels(clampedChannels)
                               .withBitsPerSample(24);
         auto writer = wav.createWriterFor(stream, opts);
         if (writer == nullptr)
@@ -143,6 +148,8 @@ public:
         {
             std::lock_guard<std::mutex> lock(recMutex_);
             activeWriter_ = std::move(threaded);
+            activeTempFile_ = std::move(tempFile);
+            writerChannels_ = clampedChannels;
             lastRecordedFile_ = destFile;
         }
         recording_.store(true, std::memory_order_release);
@@ -153,12 +160,18 @@ public:
     {
         recording_.store(false, std::memory_order_release);
         std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> old;
+        std::unique_ptr<juce::TemporaryFile> oldTemp;
         {
             std::lock_guard<std::mutex> lock(recMutex_);
             old = std::move(activeWriter_);
+            oldTemp = std::move(activeTempFile_);
+            writerChannels_ = 0;
         }
         old.reset();
-        writerThread_.stopThread(2000);
+        if (writerThread_.isThreadRunning())
+            writerThread_.stopThread(2000);
+        if (oldTemp != nullptr)
+            oldTemp->overwriteTargetFileWithTemporary();
     }
 
     bool isRecordingWav() const noexcept { return recording_.load(std::memory_order_acquire); }
@@ -170,12 +183,21 @@ public:
     }
 
     // Lock-free-guarded audio tap: only writes if standalone recording is enabled.
-    void tapAudioBlock(const float *const *channels, int /*numChannels*/, int numSamples) noexcept
+    void tapAudioBlock(const float *const *channels, int numChannels, int numSamples) noexcept
     {
-        if (!recording_.load(std::memory_order_acquire) || channels == nullptr || numSamples <= 0)
+        if (!recording_.load(std::memory_order_acquire) || channels == nullptr || numChannels <= 0 || numSamples <= 0)
+            return;
+        if (channels[0] == nullptr)
             return;
         std::unique_lock<std::mutex> lock(recMutex_, std::try_to_lock);
-        if (!lock.owns_lock() || activeWriter_ == nullptr)
+        if (!lock.owns_lock() || activeWriter_ == nullptr || writerChannels_ <= 0)
+            return;
+        if (writerChannels_ == 2 && numChannels == 1) {
+            const float *stereo[2] = {channels[0], channels[0]};
+            activeWriter_->write(stereo, numSamples);
+            return;
+        }
+        if (numChannels < writerChannels_ || (writerChannels_ == 2 && channels[1] == nullptr))
             return;
         activeWriter_->write(channels, numSamples);
     }
@@ -183,23 +205,36 @@ public:
     // Optional Standalone click metronome (audio-thread safe, zero allocation).
     void setMetronomeEnabled(bool enabled) noexcept { metroEnabled_.store(enabled, std::memory_order_relaxed); }
     bool isMetronomeEnabled() const noexcept { return metroEnabled_.load(std::memory_order_relaxed); }
-    void setMetronomeBpm(double bpm) noexcept { metroBpm_.store(std::clamp(bpm, 30.0, 300.0), std::memory_order_relaxed); }
+    void setMetronomeBpm(double bpm) noexcept
+    {
+        const double safe = std::isfinite(bpm) ? std::clamp(bpm, 30.0, 300.0) : 120.0;
+        metroBpm_.store(safe, std::memory_order_relaxed);
+    }
     double metronomeBpm() const noexcept { return metroBpm_.load(std::memory_order_relaxed); }
 
     void mixMetronomeIfEnabled(float *left, float *right, int numSamples, double sampleRate) noexcept
     {
-        if (!metroEnabled_.load(std::memory_order_relaxed) || !isStandaloneRuntime())
+        if (!isStandaloneRuntime())
             return;
-        if (left == nullptr || numSamples <= 0 || sampleRate <= 0.0)
+        if (!metroEnabled_.load(std::memory_order_relaxed)) {
+            if (metroSamplePos_ != 0.0)
+                metroSamplePos_ = 0.0;
+            if (metroBeatCount_ != 0)
+                metroBeatCount_ = 0;
+            return;
+        }
+        if (left == nullptr || numSamples <= 0 || !std::isfinite(sampleRate) || sampleRate <= 0.0)
             return;
         if (right == nullptr)
             right = left;
 
         const double samplesPerBeat = sampleRate * 60.0 / metroBpm_.load(std::memory_order_relaxed);
+        if (metroSamplePos_ < 0.0 || metroSamplePos_ >= samplesPerBeat)
+            metroSamplePos_ = std::fmod(std::max(0.0, metroSamplePos_), samplesPerBeat);
         const double clickSamples = sampleRate * 0.018;
         for (int i = 0; i < numSamples; ++i) {
             if (metroSamplePos_ < clickSamples) {
-                const bool downbeat = (metroBeatCount_ % 4) == 0;
+                const bool downbeat = (metroBeatCount_ & 3) == 0;
                 const double freq = downbeat ? 1500.0 : 1000.0;
                 const double env = 1.0 - (metroSamplePos_ / clickSamples);
                 const float click = static_cast<float>(0.18 * env * env
@@ -211,7 +246,7 @@ public:
             metroSamplePos_ += 1.0;
             if (metroSamplePos_ >= samplesPerBeat) {
                 metroSamplePos_ -= samplesPerBeat;
-                ++metroBeatCount_;
+                metroBeatCount_ = (metroBeatCount_ + 1) & 3;
             }
         }
     }
@@ -225,6 +260,8 @@ private:
     mutable std::mutex recMutex_;
     juce::TimeSliceThread writerThread_{"OpenAM-WAV-Recorder"};
     std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> activeWriter_;
+    std::unique_ptr<juce::TemporaryFile> activeTempFile_;
+    int writerChannels_ = 0;
     juce::File lastRecordedFile_;
 
     std::atomic<bool> metroEnabled_{false};

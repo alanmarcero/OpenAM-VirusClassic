@@ -14,6 +14,26 @@ bool isTextEditorFocused() {
     return focused != nullptr && dynamic_cast<juce::TextEditor*>(focused) != nullptr;
 }
 
+juce::Point<int> clampSizeToDisplay(int w, double aspect,
+                                    int minW, int minH, int maxW, int maxH) {
+    int limW = maxW;
+    int limH = maxH;
+    if (const auto* disp = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) {
+        const auto area = disp->userArea;
+        if (area.getWidth() > 0 && area.getHeight() > 0) {
+            limW = std::min(limW, std::max(minW, juce::roundToInt(double(area.getWidth()) * 0.94)));
+            limH = std::min(limH, std::max(minH, juce::roundToInt(double(area.getHeight()) * 0.92)));
+        }
+    }
+    int outW = std::clamp(w, minW, limW);
+    int outH = juce::roundToInt(double(outW) / aspect);
+    if (outH > limH) {
+        outH = limH;
+        outW = std::clamp(juce::roundToInt(double(outH) * aspect), minW, limW);
+    }
+    return { outW, std::clamp(outH, minH, limH) };
+}
+
 } // namespace
 
 OpenAMVirusClassicEditor::OpenAMVirusClassicEditor(OpenAMVirusClassicProcessor& processor)
@@ -29,19 +49,27 @@ OpenAMVirusClassicEditor::OpenAMVirusClassicEditor(OpenAMVirusClassicProcessor& 
     applyUiPreferences(processor_.getExtendedSettings());
 
     setResizable(true, true);
+    const float logW = virusclassic::ui::kBaseW;
+    const float logH = static_cast<float>(panel_.desiredLogicalHeight());
+    const int minW = juce::roundToInt(logW * 0.50f);
+    const int minH = juce::roundToInt(logH * 0.50f);
+    const int maxW = juce::roundToInt(logW * 1.50f);
+    const int maxH = juce::roundToInt(logH * 1.50f);
+    applyAspectAndResizeLimits(logW, logH);
+
     const int savedW = processor_.savedEditorWidth();
     const int savedH = processor_.savedEditorHeight();
-    updateWindowAspect();
-    if (savedW >= 920 && savedH >= 380) {
-        const double aspect = double(virusclassic::ui::kBaseW) / double(panel_.desiredLogicalHeight());
-        const int alignedH = juce::roundToInt(double(savedW) / aspect);
-        setSize(savedW, alignedH);
-    }
+    const int wantW = (savedW >= minW && savedH >= minH) ? savedW : juce::roundToInt(logW * kDefaultScale);
+    const auto initSize = clampSizeToDisplay(wantW, double(logW) / double(logH), minW, minH, maxW, maxH);
+    suppressingSizeSave_ = true;
+    setSize(initSize.x, initSize.y);
+    suppressingSizeSave_ = false;
 }
 
 OpenAMVirusClassicEditor::~OpenAMVirusClassicEditor() {
     juce::PopupMenu::dismissAllActiveMenus();
     panel_.releaseAllPerformanceInputs();
+    tooltipWindow_.reset();
     fileChooser_.reset();
     patchBrowser_.reset();
     settingsDialog_.reset();
@@ -60,10 +88,15 @@ virusclassic::ui::VirusClassicPanel::Callbacks OpenAMVirusClassicEditor::makePan
 }
 
 void OpenAMVirusClassicEditor::applyUiPreferences(const suite::ExtendedSettings& s) {
-    qwertyEnabled_ = true; // Mandatory keyboard focus for QWERTY playback & Esc panic
+    qwertyEnabled_ = s.qwertyCaptureEnabled;
+    if (!qwertyEnabled_)
+        panel_.syncQwertyKeys([](int) { return false; }, {});
     panel_.setScrollWheelEnabled(s.scrollWheelEnabled);
     panel_.setReducedMotion(s.reducedMotion);
-    tooltipWindow_.setMillisecondsBeforeTipAppears(s.tooltipsEnabled ? 520 : 600000);
+    if (s.tooltipsEnabled && tooltipWindow_ == nullptr)
+        tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 520);
+    if (!s.tooltipsEnabled)
+        tooltipWindow_.reset();
     const auto theme = suite::ToolbarTheme::forTheme(s.theme, virusclassic::ui::Palette::kRedLit);
     if (patchBrowser_ != nullptr)
         patchBrowser_->setTheme(theme);
@@ -71,14 +104,19 @@ void OpenAMVirusClassicEditor::applyUiPreferences(const suite::ExtendedSettings&
         settingsDialog_->setTheme(theme);
 }
 
+void OpenAMVirusClassicEditor::applyAspectAndResizeLimits(float logW, float logH) {
+    if (auto* constrainer = getConstrainer())
+        constrainer->setFixedAspectRatio(double(logW) / double(logH));
+    setResizeLimits(juce::roundToInt(logW * 0.50f), juce::roundToInt(logH * 0.50f),
+                    juce::roundToInt(logW * 1.50f), juce::roundToInt(logH * 1.50f));
+}
+
 void OpenAMVirusClassicEditor::updateWindowAspect() {
     const float logW = virusclassic::ui::kBaseW;
     const float logH = static_cast<float>(panel_.desiredLogicalHeight());
     // Capture current user scale before setResizeLimits clamps an uninitialized 0x0 editor
     const float scale = (getWidth() > 200) ? (float(getWidth()) / logW) : kDefaultScale;
-    getConstrainer()->setFixedAspectRatio(double(logW) / double(logH));
-    setResizeLimits(juce::roundToInt(logW * 0.50f), juce::roundToInt(logH * 0.50f),
-                    juce::roundToInt(logW * 1.50f), juce::roundToInt(logH * 1.50f));
+    applyAspectAndResizeLimits(logW, logH);
     setSize(juce::roundToInt(logW * scale), juce::roundToInt(logH * scale));
 }
 
@@ -93,7 +131,9 @@ void OpenAMVirusClassicEditor::resized() {
         return;
     const int logW = static_cast<int>(virusclassic::ui::kBaseW);
     const int logH = panel_.desiredLogicalHeight();
-    if (panel_.drawerMode() == virusclassic::ui::VirusClassicPanel::DrawerMode::None && w >= 920 && h >= 380)
+    if (!suppressingSizeSave_ &&
+        panel_.drawerMode() == virusclassic::ui::VirusClassicPanel::DrawerMode::None &&
+        w >= 920 && h >= 380)
         processor_.setSavedEditorSize(w, h);
 
     panel_.setBounds(0, 0, logW, logH);
@@ -164,8 +204,7 @@ void OpenAMVirusClassicEditor::promptImportSyx() {
             if (safe == nullptr)
                 return;
             const auto f = fc.getResult();
-            if (f.existsAsFile()) {
-                processor_.importSysexFile(f);
+            if (f.existsAsFile() && processor_.importSysexFile(f)) {
                 panel_.refreshFromProcessor();
                 if (patchBrowser_ != nullptr) patchBrowser_->reload();
             }
@@ -207,41 +246,59 @@ void OpenAMVirusClassicEditor::togglePatchBrowser() {
         settingsDialog_->setVisible(false);
     if (patchBrowser_ == nullptr) {
         suite::PatchBrowserComponent::Callbacks cb;
-        cb.onLoadPatch = [this](const suite::PatchRecord& r) { processor_.loadPatchRecord(r); };
+        cb.onLoadPatch = [this](const suite::PatchRecord& r) {
+            processor_.loadPatchRecord(r);
+            panel_.refreshFromProcessor();
+        };
         cb.onAutoAudition = [this]() {
+            const uint64_t gen = ++auditionGen_;
             processor_.sendUiNoteOn(48, 96, 0);
             processor_.sendUiNoteOn(55, 92, 0);
             processor_.sendUiNoteOn(60, 96, 0);
             const juce::Component::SafePointer<OpenAMVirusClassicEditor> safe(this);
-            juce::Timer::callAfterDelay(300, [safe]() {
-                if (safe == nullptr)
+            juce::Timer::callAfterDelay(300, [safe, gen]() {
+                if (safe == nullptr || safe->auditionGen_ != gen)
                     return;
                 safe->processor_.sendUiNoteOff(48, 0);
                 safe->processor_.sendUiNoteOff(55, 0);
                 safe->processor_.sendUiNoteOff(60, 0);
             });
         };
-        cb.onStopAudition = [this]() { processor_.uiPanic(); };
+        cb.onStopAudition = [this]() {
+            ++auditionGen_;
+            processor_.uiPanic();
+        };
         cb.onSavePatch = [this](const juce::String& name, const juce::String& cat) {
-            processor_.saveCurrentPatchToUser(name, cat);
+            processor_.saveCurrentPatchToUserBank(name, cat, "user_User");
+            panel_.refreshFromProcessor();
             if (patchBrowser_ != nullptr) patchBrowser_->reload();
         };
         cb.onSavePatchAs = cb.onSavePatch;
         cb.onRevertPatch = [this]() { processor_.revertCurrentPatch(); };
         cb.onInitPatch = [this]() { processor_.triggerInitSound(); };
-        cb.onMutatePatch = [this](float) { processor_.triggerRandomSound(); };
+        cb.onMutatePatch = [this](float amt) { processor_.mutatePatch(amt); };
         cb.onCopyPatch = [this]() {
             hasClipboardPatch_ = processor_.exportSingleDumpBytes(clipboardPatch_);
-            processor_.setStatusToast("Copied patch to clipboard");
+            if (hasClipboardPatch_)
+                processor_.setStatusToast("Copied patch to clipboard");
         };
         cb.onPastePatch = [this]() {
             if (!hasClipboardPatch_)
                 return;
-            processor_.applySingleDumpBytes(clipboardPatch_.data(), true);
+            if (!processor_.applySingleDumpBytes(clipboardPatch_.data(), true)) {
+                processor_.setStatusToast("Paste failed: SysEx queue busy");
+                return;
+            }
             processor_.setStatusToast("Pasted patch (locked params preserved)");
         };
         cb.onImportFiles = [this]() { promptImportSyx(); };
         cb.onExportSyx = [this]() { promptExportSyx(); };
+        cb.onCreateUserBank = [this](const juce::String& name) { processor_.createUserPatchBank(name); };
+        cb.onRenameUserBank = [this](const juce::String& bankId, const juce::String& newName) {
+            processor_.renameUserPatchBank(bankId, newName);
+        };
+        cb.onDuplicateUserBank = [this](const juce::String& bankId) { processor_.duplicateUserPatchBank(bankId); };
+        cb.onDeleteUserBank = [this](const juce::String& bankId) { processor_.deleteUserPatchBank(bankId); };
         cb.onClose = [this]() { grabKeyboardFocus(); resized(); };
 
         patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
@@ -275,6 +332,23 @@ void OpenAMVirusClassicEditor::toggleSettingsDialog() {
             processor_.getExtendedSettings().saveDefaults("OpenAM-VirusClassic");
             processor_.setStatusToast("Saved default settings");
         };
+        cb.onOpenUserBanksFolder = [this]() {
+            const auto dir = processor_.getUserBanksRoot();
+            if (dir == juce::File())
+                return;
+            if (dir.isDirectory() || dir.createDirectory().wasOk()) {
+                dir.revealToUser();
+                return;
+            }
+            const auto parent = dir.getParentDirectory();
+            if (parent.isDirectory())
+                parent.revealToUser();
+        };
+        cb.onRescanUserBanks = [this]() {
+            processor_.rebuildPatchManagerBanks();
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+            processor_.setStatusToast("Rescanned user .syx banks");
+        };
         cb.onSaveCcProfile = [this](const juce::File& f) { processor_.midiCc().saveProfile(f); };
         cb.onLoadCcProfile = [this](const juce::File& f) { processor_.midiCc().loadProfile(f); };
         cb.onZoomPresetSelected = [this](float scale) {
@@ -293,11 +367,12 @@ void OpenAMVirusClassicEditor::toggleSettingsDialog() {
         };
         cb.onClose = [this]() { grabKeyboardFocus(); resized(); };
 
+        const auto settings = processor_.getExtendedSettings();
         settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
-            processor_.getExtendedSettings(), &processor_.midiCc(), &processor_.mtsClient(),
+            settings, &processor_.midiCc(), &processor_.mtsClient(),
             processor_.buildParamChoices(), std::move(cb), "OpenAM-VirusClassic");
         settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(
-            processor_.getExtendedSettings().theme, virusclassic::ui::Palette::kRedLit));
+            settings.theme, virusclassic::ui::Palette::kRedLit));
         addChildComponent(*settingsDialog_);
     }
     const bool show = !settingsDialog_->isVisible();
@@ -323,7 +398,8 @@ bool OpenAMVirusClassicEditor::keyPressed(const juce::KeyPress& key) {
         processor_.uiPanic();
         return true;
     }
-    if (key.getModifiers().isCommandDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
+    if (!isTextEditorFocused() && key.getModifiers().isCommandDown() &&
+        (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
         if (key.getModifiers().isShiftDown())
             return processor_.performRedo();
         return processor_.performUndo();

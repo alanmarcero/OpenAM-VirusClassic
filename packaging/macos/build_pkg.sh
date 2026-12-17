@@ -3,11 +3,17 @@
 # Usage: packaging/macos/build_pkg.sh <staged-dir> <output.pkg> [version]
 set -euo pipefail
 
+if [ "$#" -lt 2 ]; then
+    echo "Usage: $0 <staged-dir> <output.pkg> [version]" >&2
+    exit 1
+fi
+
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 src="$1"
 out="$2"
 version="${3:-}"
+[ -d "$src" ] || { echo "staged dir not found: $src" >&2; exit 1; }
 [ -n "$version" ] || [ ! -f "$root/VERSION" ] || version=$(tr -d ' \r\n' < "$root/VERSION")
 [ -n "$version" ] || { echo "no version found" >&2; exit 1; }
 
@@ -20,9 +26,9 @@ choices=""
 refs=""
 
 component() {
-    local id="$1" bundle="$2" dest="$3" title="$4" desc="$5" name base pid
+    local id="$1" bundle="$2" dest="$3" title="$4" desc="$5" name pid
+    [ ! -d "$work/root-$id" ] || { echo "duplicate $id bundle in $src" >&2; exit 1; }
     name="$(basename "$bundle")"
-    base="${name%.*}"
     pid="com.alanmarcero.openamvirusclassic.pkg.$id"
 
     mkdir -p "$work/root-$id" "$work/scripts-$id"
@@ -98,7 +104,9 @@ cat > "$work/resources/conclusion.html" <<EOF
 </body></html>
 EOF
 
-cat "$root/LICENSE" "$root/roms/README.md" "$root/fonts"/OFL-*.txt > "$work/resources/LICENSE.txt"
+ofl_files=("$root/fonts"/OFL-*.txt)
+[ "${#ofl_files[@]}" -gt 0 ] || { echo "no OFL-*.txt files in $root/fonts" >&2; exit 1; }
+cat "$root/LICENSE" "$root/roms/README.md" "${ofl_files[@]}" > "$work/resources/LICENSE.txt"
 
 cat > "$work/distribution.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
@@ -122,6 +130,7 @@ EOF
 
 sign=()
 [ -n "${INSTALLER_IDENTITY:-}" ] && sign=(--sign "$INSTALLER_IDENTITY")
+mkdir -p "$(dirname "$out")"
 productbuild --distribution "$work/distribution.xml" --package-path "$work/pkgs" \
     --resources "$work/resources" --version "$version" ${sign[@]+"${sign[@]}"} "$out"
 echo "$out ($product $version)"
