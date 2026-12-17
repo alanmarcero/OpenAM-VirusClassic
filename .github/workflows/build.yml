@@ -48,8 +48,13 @@ jobs:
         shell: bash
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
-      - name: Configure (Windows / Linux)
-        if: runner.os != 'macOS'
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cmake -B build -T ClangCL -DCMAKE_BUILD_TYPE=Release
+
+      - name: Configure (Linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
@@ -60,11 +65,12 @@ jobs:
       - name: Run CTest (ROM, Hardware, Suite & UI tests)
         shell: bash
         run: |
+          set -euo pipefail
           if [ "${{ runner.os }}" = "Linux" ]; then
             xvfb-run -a ctest --test-dir build -C Release --output-on-failure
-          else
-            ctest --test-dir build -C Release --output-on-failure
+            exit 0
           fi
+          ctest --test-dir build -C Release --output-on-failure
 
       - name: Validate VST3 with pluginval (Windows)
         if: runner.os == 'Windows'
@@ -73,7 +79,7 @@ jobs:
           for ($i = 1; $i -le 6; $i++) {
             try {
               Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pluginval.zip
-              Expand-Archive pluginval.zip -DestinationPath pluginval
+              Expand-Archive -Force pluginval.zip -DestinationPath pluginval
               break
             } catch {
               if ($i -eq 6) { throw }
@@ -93,9 +99,10 @@ jobs:
           $v = (Get-Content VERSION -Raw).Trim()
           $a = "build/OpenAMVirusClassic_artefacts/Release"
           $o = "OpenAM-VirusClassic-v$v-Windows"
+          Remove-Item -Recurse -Force $o, "$o.zip" -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $o | Out-Null
           Copy-Item -Recurse "$a/VST3/OpenAM-VirusClassic.vst3" $o/
-          if (Test-Path "$a/CLAP/OpenAM-VirusClassic.clap") { Copy-Item -Recurse "$a/CLAP/OpenAM-VirusClassic.clap" $o/ }
+          Copy-Item -Recurse "$a/CLAP/OpenAM-VirusClassic.clap" $o/
           Copy-Item "$a/Standalone/OpenAM-VirusClassic.exe" $o/
           Copy-Item README.md, LICENSE, fonts/OFL-*.txt $o/
           Copy-Item roms/README.md "$o/ROMS-NOTICE.md"
@@ -108,22 +115,21 @@ jobs:
           set -euo pipefail
           a="build/OpenAMVirusClassic_artefacts/Release"
           for b in "$a/VST3/OpenAM-VirusClassic.vst3" "$a/AU/OpenAM-VirusClassic.component" "$a/CLAP/OpenAM-VirusClassic.clap" "$a/Standalone/OpenAM-VirusClassic.app"; do
-            if [ -e "$b" ]; then
-              codesign --force --deep --sign - "$b"
-              codesign --verify --deep --strict "$b"
-            fi
+            [ -e "$b" ] || { echo "Missing bundle: $b" >&2; exit 1; }
+            codesign --force --deep --sign - "$b"
+            codesign --verify --deep --strict "$b"
           done
           for bin in \
             "$a/VST3/OpenAM-VirusClassic.vst3/Contents/MacOS/OpenAM-VirusClassic" \
             "$a/AU/OpenAM-VirusClassic.component/Contents/MacOS/OpenAM-VirusClassic" \
             "$a/CLAP/OpenAM-VirusClassic.clap/Contents/MacOS/OpenAM-VirusClassic" \
             "$a/Standalone/OpenAM-VirusClassic.app/Contents/MacOS/OpenAM-VirusClassic"; do
-            if [ -f "$bin" ]; then
-              info="$(lipo -info "$bin")"
-              echo "$info"
-              echo "$info" | grep -q "x86_64"
-              echo "$info" | grep -q "arm64"
-            fi
+            [ -f "$bin" ] || { echo "Missing binary: $bin" >&2; exit 1; }
+            info="$(lipo -info "$bin")"
+            echo "$info"
+            archs="$(lipo -archs "$bin")"
+            grep -qw "x86_64" <<<"$archs"
+            grep -qw "arm64" <<<"$archs"
           done
           mkdir -p ~/Library/Audio/Plug-Ins/Components
           rm -rf ~/Library/Audio/Plug-Ins/Components/OpenAM-VirusClassic.component
@@ -139,9 +145,9 @@ jobs:
           v=$(tr -d ' \r\n' < VERSION)
           a="build/OpenAMVirusClassic_artefacts/Release"
           o="OpenAM-VirusClassic-v$v-macOS-universal"
+          rm -rf "$o" "$o.zip" "$o.pkg"
           mkdir -p "$o"
-          cp -R "$a/VST3/OpenAM-VirusClassic.vst3" "$a/AU/OpenAM-VirusClassic.component" "$a/Standalone/OpenAM-VirusClassic.app" "$o/"
-          if [ -e "$a/CLAP/OpenAM-VirusClassic.clap" ]; then cp -R "$a/CLAP/OpenAM-VirusClassic.clap" "$o/"; fi
+          cp -R "$a/VST3/OpenAM-VirusClassic.vst3" "$a/AU/OpenAM-VirusClassic.component" "$a/CLAP/OpenAM-VirusClassic.clap" "$a/Standalone/OpenAM-VirusClassic.app" "$o/"
           cp README.md LICENSE fonts/OFL-*.txt "$o/"
           cp roms/README.md "$o/ROMS-NOTICE.md"
           ditto -c -k --sequesterRsrc --keepParent "$o" "$o.zip"
@@ -152,9 +158,10 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          set -euo pipefail
           curl -fsSL --retry 6 --retry-all-errors --retry-delay 10 -o pluginval.zip \
             https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
-          unzip -q pluginval.zip
+          unzip -oq pluginval.zip
           for i in 1 2 3; do
             xvfb-run -a ./pluginval --strictness-level 5 --timeout-ms 600000 \
               --validate "build/OpenAMVirusClassic_artefacts/Release/VST3/OpenAM-VirusClassic.vst3" && exit 0
@@ -170,9 +177,9 @@ jobs:
           v=$(tr -d ' \r\n' < VERSION)
           a="build/OpenAMVirusClassic_artefacts/Release"
           o="OpenAM-VirusClassic-v$v-Linux"
+          rm -rf "$o" "$o.zip"
           mkdir -p "$o"
-          cp -R "$a/VST3/OpenAM-VirusClassic.vst3" "$a/LV2/OpenAM-VirusClassic.lv2" "$a/Standalone/OpenAM-VirusClassic" "$o/"
-          if [ -e "$a/CLAP/OpenAM-VirusClassic.clap" ]; then cp -R "$a/CLAP/OpenAM-VirusClassic.clap" "$o/"; fi
+          cp -R "$a/VST3/OpenAM-VirusClassic.vst3" "$a/LV2/OpenAM-VirusClassic.lv2" "$a/CLAP/OpenAM-VirusClassic.clap" "$a/Standalone/OpenAM-VirusClassic" "$o/"
           cp README.md LICENSE fonts/OFL-*.txt "$o/"
           cp roms/README.md "$o/ROMS-NOTICE.md"
           zip -r -y "$o.zip" "$o"

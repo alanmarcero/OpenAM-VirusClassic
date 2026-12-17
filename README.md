@@ -8,25 +8,25 @@ Cross-platform JUCE 8 synthesizer plugin and standalone app (**Windows VST3 / CL
 
 ## Pre-Loaded Firmware & Presets
 
-The unmodified OS 4.90 Build 061 firmware MIDI files (`roms/first_cl_061_release.mid` and `roms/second_cl_1024.mid`) are bundled directly in the repository and decoded at startup into the verified 512 KB flash image (`CRC32 a202e443`, `SHA-1 33d5f4ebbacc817ab1e5dd572e8dc755f6c5e253`). The plugin opens immediately onto **`A000 AutoBendBC`** with all **1,024 factory Single presets** (Banks `A-H` x 128) and **128 Multi presets** ready to play.
+The unmodified OS 4.90 Build 061 firmware MIDI files (`roms/first_cl_061_release.mid` and `roms/second_cl_1024.mid`) are bundled directly in the repository and decoded at startup into the verified 512 KB flash image (`CRC32 a202e443`, `SHA-1 33d5f4ebbacc817ab1e5dd572e8dc755f6c5e253`). The plugin opens immediately onto **`A000 AutoBendBC`** with all **1,024 factory Single presets** (Banks `A-H` x 128) and **128 Multi presets** ready to play. *(In the official `roms/second_cl_1024.mid` image, Bank G and Bank H, flash Sectors 14 and 15, are byte-identical across all 128 presets, `CRC32 0xef720974`.)*
 
 You can also drag and drop or use **`LOAD ROM`** (top bar or Settings) to load a custom Virus Classic OS 4.90 (`cmd=0x59`) or compatible Virus B OS 4.90 (`.zip`, `.mid` pair, or raw `524,288`-byte `.bin`) dump and restore the bundled firmware at any time. *(When loading a `.zip` archive, `OS in Chunks/` is automatically ignored.)*
 
 ## Hardware Architecture
 
-- **Real dual-chip synthesis at native `46,875 Hz` (`12 MHz / 256`):** 24 voices, 16-part multitimbral, 24-bit output (`OUT 1` main + optional stereo `OUT 2` / `OUT 3` + optional stereo `EXT IN` sidechain), resampled with a zero-allocation Catmull-Rom cubic resampler (`0.000 cents` drift across `44.1 / 48 / 96 kHz`).
-- **Full OS 4.90 engine:** 3 oscillators + Sub + Noise, 13 FM modes, 3 LFOs (68 shapes), 6x9 modulation matrix, Reverb (`Ambience`, `SmallRoom`, `LargeRoom`, `Hall`, `Rev+Feedb1/2`) + 18 multi-tap pattern delays (27 modes), 6-stage phaser, chorus, ring modulator, analog boost, 15 saturation/distortion/bit-reduce/rate-reduce/filter curves, 3-band EQ / BassCircuit (14 modes), 32-band vocoder, unison, pure tuning, arpeggiator, adaptive control smoothing, input follower/ringmod, and Definable 1 & 2 soft knobs.
+- **Real dual-chip synthesis at native `46,875 Hz` (`12 MHz / 256`):** 24 voices, 16-part multitimbral, 24-bit output (`OUT 1` main + optional stereo `OUT 2` / `OUT 3` + optional mono/stereo `EXT IN` sidechain), resampled with a zero-allocation Catmull-Rom cubic resampler (`0.000 cents` drift across `44.1 / 48 / 96 kHz`).
+- **Full OS 4.90 engine:** 3 oscillators + Sub + Noise, 13 FM modes, 3 LFOs (68 shapes), `3x6` modulation matrix (`Assign 1`: 1 dest, `Assign 2`: 2 dests, `Assign 3`: 3 dests; 28 sources) plus Velocity modulation, Delay/Reverb (`26` modes `0..25`: `Off`, `Delay`, `Reverb`, `Rev+Feedb1/2`, 4 ratio delays `2:1, 4:3, 4:1, 8:7`, and 17 multi-tap pattern delays `Pattern 1+1..5+5`; Reverb offers 4 types: `Ambience`, `SmallRoom`, `LargeRoom`, `Hall`), 6-stage phaser, chorus, ring modulator, analog boost, 15 filter saturation curves (`PageA #49`), `EFFECTS` Distortion block with 12 curves (`Off..HighPass`, `PageB #100`), 32-band vocoder (`Mode` selector, 13 entries in OS 4.90 `EFFECTS`), unison, arpeggiator (Delay/Reverb/Arp clock: 17 entries `Off..3/4`; LFO 1–3 clock: 22 entries `Off..16/1`), adaptive control smoothing, input follower/ringmod, global Pure Tuning (hardware `CTRL` menu item 25, `PageC part=0x40 #76`, `0=Tempered, 1..`; not a Single-patch `PageB` or Deep Edit control), and Definable 1 & 2 soft knobs.
 - **Peripherals:** `HDI08` (gated on active-low `P3.3`), `ESAI` (with `SAISR.TFS` frame sync and `TCR.TLIE` last-slot gate, fast-to-long `P:$0038` vector transition), Triple Timer (`TCPR1`/`TCPR2` active-low PWM driving both breathing yellow LFO Rate LEDs), `GPIOD`, `SHI`, 4-bit `HD44780`/`LM16255` 2x16 LCD, 32 ADC pots, 30 tactile switches, and 51 matrix LEDs.
-- **Measured single-core CPU (pure C++17 interpreter, Apple Silicon, 48 kHz):** ~`5.7%` idle, ~`20%` typical 4-voice playback, `79.4%` under 24-voice polyphony with Reverb/Phaser/Osc 3/LFO 3, and `84.5%` on a 12-note twin-unison chord (`0` unknown opcodes across all 1,024 presets). The first instance cold-boots in ~`2.5 s` and shares a booted template so additional instances open in ~`0.2 ms`.
+- **Measured single-core CPU (pure C++17 interpreter, Apple M4 Pro, arm64 Release `-O3 -ffp-contract=off`, 48 kHz):** ~`4.4%` idle, ~`32.8%` 4-voice (`A127`) / 4-note twin unison (`A000`, 8v), ~`26.2%` 12-voice (`A127`), ~`42.2%` 12-note twin unison (`A127`, 24v), ~`52.4%` 24-voice + Reverb/Phaser/Osc 3/LFO 3 (`A127`), and ~`54.8%` 12-note twin-unison chord (`A000`, 24v) (`0` unknown opcodes across all 1,024 presets). The first instance cold-boots in ~`2.7 s` and shares a booted template so additional instances open in ~`0.1 ms`.
 
 ## Interface & Workflow
 
 - **Panoramic Virus Classic Keyboard (`1840 x 760`, resizable, aspect-locked):** Bright crimson-red powder-coated steel faceplate with 6 deep-burgundy curved-tab section zones, oiled dark mahogany end cheeks and horizontal keybed rail, 32 fluted satin-black knobs, 30 beveled tactile switches, 53 yellow dome LEDs with 3-tier optical bloom, recessed green-yellow 2x16 `LM16255` LCD, left-hand Fatar `PITCH` (spring-return) and `MOD` (latching) wheels, and a 49-key `C2-C6` playable keybed with Y-axis velocity and vertical-drag aftertouch.
-- **Deep Edit & Silicon drawers:** Toggle `DEEP EDIT` for direct access to every OS 4.90 menu parameter (plus 6x9 Mod Matrix and 16-part Multi mixer), or `SILICON` for live `SAB 80C535` / `DSP56362` telemetry, `OUT 1/2/3` meters, and oscilloscope.
+- **Deep Edit & Silicon drawers:** Toggle `DEEP EDIT` for direct access to `185` Deep Edit controls (`217` verified OS 4.90 parameters total including the 32 front-panel knobs), the `3x6` Mod Matrix, Velocity modulation, and the 16-part Multi mixer (global `CTRL` menu items such as Pure Tuning remain accessible via the front-panel LCD), or `SILICON` for live `SAB 80C535` / `DSP56362` telemetry, `OUT 1/2/3` meters, and oscilloscope.
 - **Controls & shortcuts:**
   - Right-click or Alt-click any knob or Deep Edit control for **`Lock Param`**, **`CC Assignment`** (including MIDI Learn), and **`Value`**. Locked parameters stay unchanged across program changes, SysEx imports, and Random Sound while still responding to direct edits and live MIDI CC.
   - `Shift`-drag for fine adjustment; double-click to reset to default; scroll wheel steps knobs and `MOD` wheel (`PITCH` wheel ignores scroll wheel).
-  - 25-key QWERTY keyboard (`C3-C5`): `Z S X D C V G B H N J M` and `Q 2 W 3 E R 5 T 6 Y 7 U I`.
+  - 25-key QWERTY keyboard (`C3-C5`): `Z S X D C V G B H N J M` and `Q 2 W 3 E R 5 T 6 Y 7 U I` (off by default via `qwertyCaptureEnabled = false` so DAW shortcuts are not stolen; enable in Settings).
   - `Esc`: MIDI Panic (All Notes Off and release held inputs / pitch bend).
   - `Cmd/Ctrl+Z` / `Cmd/Ctrl+Shift+Z`: Undo / Redo.
 - **Plugin IDs:** Manufacturer `Amrc`, Plugin Code `VCls` (AU `aumu VCls Amrc`), CLAP ID `com.alanmarcero.openamvirusclassic`.
@@ -46,6 +46,14 @@ Requires CMake 3.22+, a C++17 compiler, and platform JUCE 8 dependencies. Pass `
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel 4
+ctest --test-dir build -C Release --output-on-failure
+```
+
+On Windows with a Visual Studio generator, configure with `-T ClangCL` (or run `.\build.ps1`, which adds `-T ClangCL` automatically when using Visual Studio):
+
+```powershell
+cmake -B build -T ClangCL -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel 4
 ctest --test-dir build -C Release --output-on-failure
 ```

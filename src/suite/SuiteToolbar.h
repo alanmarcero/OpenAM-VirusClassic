@@ -163,6 +163,7 @@ public:
         limBtn_.onClick = [this]() {
             limiterMode_ = (limiterMode_ + 1) % 4;
             updateLimiterLabel();
+            updateThemeColors();
             if (cb_.onLimiterModeChanged) cb_.onLimiterModeChanged(limiterMode_);
         };
         lockVolBtn_.onClick = [this]() {
@@ -204,25 +205,31 @@ public:
 
     void setAbState(int activeSlot)
     {
-        if (abActive_ == activeSlot)
+        const int clamped = (activeSlot == 1) ? 1 : 0;
+        if (abActive_ == clamped)
             return;
-        abActive_ = activeSlot;
+        abActive_ = clamped;
         abCopyBtn_.setButtonText(abActive_ == 0 ? "A>B" : "B>A");
         updateThemeColors();
     }
 
     void setMasterState(float db, int limMode, bool locked)
     {
-        if (std::abs(static_cast<float>(volSlider_.getValue()) - db) > 0.05f)
+        if (std::isfinite(db) && std::abs(static_cast<float>(volSlider_.getValue()) - db) > 0.05f)
             volSlider_.setValue(db, juce::dontSendNotification);
-        if (limiterMode_ != limMode) {
-            limiterMode_ = std::clamp(limMode, 0, 3);
+        const int clampedMode = std::clamp(limMode, 0, 3);
+        bool colorsDirty = false;
+        if (limiterMode_ != clampedMode) {
+            limiterMode_ = clampedMode;
             updateLimiterLabel();
+            colorsDirty = true;
         }
         if (masterLocked_ != locked) {
             masterLocked_ = locked;
-            updateThemeColors();
+            colorsDirty = true;
         }
+        if (colorsDirty)
+            updateThemeColors();
     }
 
     void setPostFxActive(bool active)
@@ -257,15 +264,30 @@ public:
 
     void updateTelemetry(float peakL, float peakR, float grDb, bool clipped, int voices, float cpuPct)
     {
-        peakL_ = std::clamp(peakL, 0.0f, 1.5f);
-        peakR_ = std::clamp(peakR, 0.0f, 1.5f);
-        grDb_ = std::clamp(grDb, 0.0f, 24.0f);
+        auto safeClamp = [](float v, float lo, float hi) noexcept {
+            return std::isfinite(v) ? std::clamp(v, lo, hi) : lo;
+        };
+        const float nextL = safeClamp(peakL, 0.0f, 1.5f);
+        const float nextR = safeClamp(peakR, 0.0f, 1.5f);
+        const float nextGr = safeClamp(grDb, 0.0f, 24.0f);
+        const int nextVoices = std::max(0, voices);
+        const float nextCpu = safeClamp(cpuPct, 0.0f, 100.0f);
+        const bool changed = std::abs(nextL - peakL_) > 1e-3f
+                             || std::abs(nextR - peakR_) > 1e-3f
+                             || std::abs(nextGr - grDb_) > 0.05f
+                             || clipped != clipped_
+                             || nextVoices != voices_
+                             || std::round(nextCpu) != std::round(cpuPct_);
+        peakL_ = nextL;
+        peakR_ = nextR;
+        grDb_ = nextGr;
         clipped_ = clipped;
-        voices_ = std::max(0, voices);
-        cpuPct_ = std::clamp(cpuPct, 0.0f, 100.0f);
+        voices_ = nextVoices;
+        cpuPct_ = nextCpu;
         if (panicFlashTicks_ > 0)
             --panicFlashTicks_;
-        repaint(meterBounds_);
+        if (!meterBounds_.isEmpty() && changed)
+            repaint(meterBounds_);
     }
 
     void paint(juce::Graphics &g) override

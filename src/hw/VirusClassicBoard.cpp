@@ -20,8 +20,18 @@ inline float catmullRom(float y0, float y1, float y2, float y3, float t) {
 }
 
 inline int32_t floatToInt24(float s) {
+    if (!std::isfinite(s))
+        return 0;
     const float clamped = std::clamp(s, -1.0f, 0.99999988f);
     return static_cast<int32_t>(clamped * 8388607.0f);
+}
+
+inline void formatLcdLine(const uint8_t* ddramRow, char out[17]) noexcept {
+    for (size_t i = 0; i < 16; ++i) {
+        const uint8_t ch = ddramRow[i];
+        out[i] = (ch >= 0x20u && ch <= 0x7Eu) ? static_cast<char>(ch) : ' ';
+    }
+    out[16] = '\0';
 }
 
 inline float flushDenormal(float x) noexcept {
@@ -32,12 +42,9 @@ inline float flushDenormal(float x) noexcept {
 
 std::string VirusClassicBoard::LcdState::line(int row) const {
     const size_t base = (row == 0) ? 0x00u : 0x40u;
-    std::string out(16, ' ');
-    for (size_t i = 0; i < 16; ++i) {
-        const uint8_t ch = ddram[base + i];
-        out[i] = (ch >= 0x20u && ch <= 0x7Eu) ? static_cast<char>(ch) : ' ';
-    }
-    return out;
+    char buf[17];
+    formatLcdLine(ddram.data() + base, buf);
+    return std::string(buf, 16);
 }
 
 VirusClassicBoard::VirusClassicBoard()
@@ -262,6 +269,8 @@ void VirusClassicBoard::reset(bool preserveNvram) {
     ledLatchFresh_ = false;
     resamplePhase_ = 0.0;
     mcuFracRem_ = 0;
+    mcuOvershoot_ = 0;
+    hdi08Touched_ = false;
     std::memset(hist_, 0, sizeof(hist_));
     std::memset(reconState_, 0, sizeof(reconState_));
     booted_ = false;
@@ -325,8 +334,14 @@ void VirusClassicBoard::pushMidiByte(uint8_t byte) {
 }
 
 void VirusClassicBoard::pushMidiMessage(const uint8_t* bytes, size_t len) {
-    if (!bytes)
+    if (!bytes || len == 0)
         return;
+    // Reject whole message when it cannot fit so multi-byte MIDI/SysEx frames are never truncated.
+    const size_t freeBytes = (Sab80c535::kUartQueueCap - 1u) - mcu.pendingRxCount();
+    if (len > freeBytes) {
+        mcu.uartRxDropped += static_cast<uint64_t>(len);
+        return;
+    }
     for (size_t i = 0; i < len; ++i)
         (void)mcu.queueUartRx(bytes[i]);
 }
@@ -342,8 +357,8 @@ void VirusClassicBoard::stepOneNativeFrame(int32_t extInL, int32_t extInR, float
     const int dspPerHalf = ((dsp.pctl & 0xFFu) >= 0x68u || dsp.pctl == 0) ? 1152 : 1080;
 
     auto runInterleavedHalf = [&](uint32_t mcuBudget, bool isLeft, int32_t extSample) {
-        dsp.clockEsaiSlot(isLeft, extSample);
-        uint32_t mcuDone = 0;
+        dsp.beginEsaiSlot(isLeft, extSample);
+        uint32_t mcuDone = mcuOvershoot_;
         int dspDone = 0;
         while (mcuDone < mcuBudget) {
             hdi08Touched_ = false;
@@ -355,10 +370,12 @@ void VirusClassicBoard::stepOneNativeFrame(int32_t extInL, int32_t extInR, float
                 mcu.setInt0Level(dsp.hostHreqActive());
             }
         }
+        mcuOvershoot_ = mcuDone - mcuBudget;
         if (!dsp.hdi08.booting && dspDone < dspPerHalf) {
             dsp.runInstructions(dspPerHalf - dspDone);
             mcu.setInt0Level(dsp.hostHreqActive());
         }
+        dsp.latchEsaiTx(isLeft);
     };
 
     runInterleavedHalf(halfMcu, true, extInL);
@@ -385,7 +402,9 @@ bool VirusClassicBoard::boot(int maxMs) {
 
         const std::string l0 = lcd.line(0);
         const std::string l1 = lcd.line(1);
-        const auto isBankChar = [](char c) { return (c >= 'A' && c <= 'H') || c == 'M'; };
+        const auto isBankChar = [](char c) {
+            return (c >= 'A' && c <= 'H') || (c >= 'a' && c <= 'h') || c == 'M' || c == 'm';
+        };
         const bool hasPatchTitle = (l0.find("AutoBend") != std::string::npos) ||
                                    (l1.find("AutoBend") != std::string::npos) ||
                                    (l0.size() >= 6 && isBankChar(l0[2]) && l0[3] >= '0' && l0[3] <= '9') ||
@@ -404,9 +423,9 @@ bool VirusClassicBoard::boot(int maxMs) {
 void VirusClassicBoard::runMs(int ms) {
     if (!rom.valid || ms <= 0)
         return;
-    const int frames = static_cast<int>(std::llround(double(ms) * kNativeSampleRate / 1000.0));
+    const long long frames = std::llround(double(ms) * kNativeSampleRate / 1000.0);
     float scratch[6]{};
-    for (int i = 0; i < frames; ++i)
+    for (long long i = 0; i < frames; ++i)
         stepOneNativeFrame(0, 0, scratch);
 }
 
@@ -494,15 +513,18 @@ bool VirusClassicBoard::readPresetBytes(int bankIdx0to8, int program0to127, uint
     if (!out256 || bankIdx0to8 < 0 || bankIdx0to8 > 8 || program0to127 < 0 || program0to127 >= 128)
         return false;
     const size_t off = static_cast<size_t>(program0to127) * 256u;
-    if (bankIdx0to8 == 0 && nvram.size() >= 0x18000u) {
+    if (bankIdx0to8 == 0) {
+        if (nvram.size() < 0x18000u) return false;
         std::memcpy(out256, nvram.data() + 0x10000u + off, 256u);
         return true;
     }
-    if (bankIdx0to8 == 1 && nvram.size() >= 0x20000u) {
+    if (bankIdx0to8 == 1) {
+        if (nvram.size() < 0x20000u) return false;
         std::memcpy(out256, nvram.data() + 0x18000u + off, 256u);
         return true;
     }
-    if (bankIdx0to8 == 8 && nvram.size() >= 0x10000u) {
+    if (bankIdx0to8 == 8) {
+        if (nvram.size() < 0x10000u) return false;
         std::memcpy(out256, nvram.data() + 0x08000u + off, 256u);
         return true;
     }
@@ -533,7 +555,7 @@ bool VirusClassicBoard::writePresetBytes(int bankIdx, int program0to127, const u
 }
 
 bool VirusClassicBoard::readEditBuffer(uint8_t out256[256]) const {
-    if (!out256 || sysRam.size() < 256u)
+    if (!out256 || !booted_ || sysRam.size() < 256u)
         return false;
     std::memcpy(out256, sysRam.data(), 256u);
     return true;
@@ -552,6 +574,7 @@ void VirusClassicBoard::copyStateFrom(const VirusClassicBoard& src) {
     setHostSampleRate(src.hostSampleRate_);
     resamplePhase_ = src.resamplePhase_;
     mcuFracRem_ = src.mcuFracRem_;
+    mcuOvershoot_ = src.mcuOvershoot_;
     std::memcpy(hist_, src.hist_, sizeof(hist_));
     std::memcpy(reconState_, src.reconState_, sizeof(reconState_));
     booted_ = src.booted_;
@@ -580,6 +603,8 @@ const VirusClassicBoard& VirusClassicBoard::bundledBootedTemplate() {
 }
 
 std::vector<uint8_t> VirusClassicBoard::captureNvramState() const {
+    if (nvram.size() < kNvramSize || sysRam.size() < kSysRamSize)
+        return {};
     std::vector<uint8_t> blob(kNvramSize + kSysRamSize);
     std::memcpy(blob.data(), nvram.data(), kNvramSize);
     std::memcpy(blob.data() + kNvramSize, sysRam.data(), kSysRamSize);
@@ -587,13 +612,13 @@ std::vector<uint8_t> VirusClassicBoard::captureNvramState() const {
 }
 
 bool VirusClassicBoard::restoreNvramState(const uint8_t* data, size_t size) {
-    if (!data)
+    if (!data || nvram.size() < kNvramSize)
         return false;
     if (size == kNvramSize) {
         std::memcpy(nvram.data(), data, kNvramSize);
         return true;
     }
-    if (size == kNvramSize + kSysRamSize) {
+    if (size == kNvramSize + kSysRamSize && sysRam.size() >= kSysRamSize) {
         std::memcpy(nvram.data(), data, kNvramSize);
         std::memcpy(sysRam.data(), data + kNvramSize, kSysRamSize);
         return true;
@@ -603,12 +628,8 @@ bool VirusClassicBoard::restoreNvramState(const uint8_t* data, size_t size) {
 
 VirusClassicBoard::Telemetry VirusClassicBoard::captureTelemetry() const {
     Telemetry t;
-    const std::string l0 = lcd.line(0);
-    const std::string l1 = lcd.line(1);
-    std::memcpy(t.lcdLine0, l0.c_str(), 16);
-    std::memcpy(t.lcdLine1, l1.c_str(), 16);
-    t.lcdLine0[16] = '\0';
-    t.lcdLine1[16] = '\0';
+    formatLcdLine(lcd.ddram.data() + 0x00u, t.lcdLine0);
+    formatLcdLine(lcd.ddram.data() + 0x40u, t.lcdLine1);
     std::memcpy(t.lcdRaw0, lcd.ddram.data() + 0x00u, 16);
     std::memcpy(t.lcdRaw1, lcd.ddram.data() + 0x40u, 16);
     std::memcpy(t.lcdCgram, lcd.cgram.data(), 64);

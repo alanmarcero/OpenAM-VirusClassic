@@ -23,35 +23,121 @@ constexpr QwertyEntry kQwertyMap[25] = {
 };
 
 constexpr const char* kDeepTabNames[6] = {
-    "OSC / FM / VOICE", "LFO & ARP", "REV / DLY / MOD", "EQ / VOCODER", "MOD MATRIX", "MULTI 1-16"
+    "OSC / FM / VOICE", "LFO & ARP", "REV / DLY / MOD", "FLT / DIST / VOC", "MOD & VELOCITY", "MULTI 1-16"
 };
 
-bool snapshotsDiffer(const OpenAMVirusClassicProcessor::UiSnapshot& a,
-                     const OpenAMVirusClassicProcessor::UiSnapshot& b, bool siliconOpen) noexcept {
-    if (std::memcmp(a.lcdLine0, b.lcdLine0, 16) != 0 || std::memcmp(a.lcdLine1, b.lcdLine1, 16) != 0)
-        return true;
-    if (a.hasLcdRaw != b.hasLcdRaw ||
-        (a.hasLcdRaw && (std::memcmp(a.lcdRaw0, b.lcdRaw0, 16) != 0 || std::memcmp(a.lcdRaw1, b.lcdRaw1, 16) != 0)))
-        return true;
-    if (a.ledBits != b.ledBits || a.heldNotesLo != b.heldNotesLo || a.heldNotesHi != b.heldNotesHi)
-        return true;
-    if (a.currentBank != b.currentBank || a.currentProgram != b.currentProgram || a.activeSlot != b.activeSlot)
-        return true;
-    if (a.clipped != b.clipped || a.usingBundledRom != b.usingBundledRom)
-        return true;
-    if (std::abs(a.lfo1LedPwm - b.lfo1LedPwm) > 0.005f || std::abs(a.lfo2LedPwm - b.lfo2LedPwm) > 0.005f)
-        return true;
-    if (std::abs(a.pitchBend - b.pitchBend) > 0.001f || std::abs(a.modWheel - b.modWheel) > 0.001f)
-        return true;
-    for (int i = 0; i < 6; ++i) {
-        if (std::abs(a.outPeak[i] - b.outPeak[i]) > 0.004f)
-            return true;
+float effectiveLfoLed(float pwm, bool reducedMotion) noexcept {
+    if (!reducedMotion)
+        return pwm;
+    return (pwm > 0.25f) ? 0.85f : 0.0f;
+}
+
+juce::Rectangle<float> toastDirtyRect() noexcept {
+    return { 620.0f, 0.0f, 364.0f, kTopBarH };
+}
+
+juce::Rectangle<float> lcdDirtyRect() noexcept {
+    return Rects::lcdBezel().expanded(20.0f);
+}
+
+juce::Rectangle<float> knobDirtyRect(const KnobDef& k) noexcept {
+    return juce::Rectangle<float>(kKnobDiam + 28.0f, kKnobDiam + 28.0f).withCentre({ k.cx, k.cy });
+}
+
+juce::Rectangle<float> switchDirtyRect(const SwitchDef& sw) noexcept {
+    return juce::Rectangle<float>(kSwitchW + 12.0f, kSwitchH + 12.0f).withCentre({ sw.cx, sw.cy });
+}
+
+juce::Rectangle<float> ledDirtyRect(float cx, float cy, float r) noexcept {
+    const float spill = r * 4.8f + 2.0f;
+    return { cx - spill, cy - spill, spill * 2.0f, spill * 2.0f };
+}
+
+juce::Rectangle<float> wheelDirtyRect(juce::Rectangle<float> slot) noexcept {
+    return slot.expanded(20.0f, 26.0f);
+}
+
+juce::Rectangle<float> keybedDirtyRect() noexcept {
+    return Rects::keybed().expanded(4.0f);
+}
+
+juce::Rectangle<float> siliconArea() noexcept {
+    return { 48.0f, kBaseH + 14.0f, kBaseW - 96.0f, kDrawerH - 28.0f };
+}
+
+juce::Rectangle<float> siliconCardRect(juce::Rectangle<float> area, int idx) noexcept {
+    constexpr float kGap = 14.0f;
+    const float cw = (area.getWidth() - 3.0f * kGap) * 0.25f;
+    return { area.getX() + float(idx) * (cw + kGap), area.getY(), cw, area.getHeight() };
+}
+
+juce::String shortDeepCaption(const char* rawName, int deepTab) {
+    if (rawName == nullptr)
+        return {};
+    juce::String s(rawName);
+    if (deepTab == 5) {
+        if (s.endsWith("Vol")) return "VOL";
+        if (s.endsWith("Pan")) return "PAN";
     }
-    if (siliconOpen && (a.dspPc != b.dspPc || a.activeVoices != b.activeVoices ||
-                        std::abs(a.dspLoadPct - b.dspLoadPct) > 0.2f ||
-                        std::abs(a.hostCpuPct - b.hostCpuPct) > 0.2f))
-        return true;
-    return false;
+    return s.replace("LFO 1 ", "")
+            .replace("LFO 2 ", "")
+            .replace("LFO 3 ", "")
+            .replace("Vel -> ", "")
+            .replace("Mod 1 ", "")
+            .replace("Mod 2 ", "")
+            .replace("Mod 3 ", "")
+            .replace("Reverb ", "")
+            .replace("Delay/Rev ", "")
+            .replace("Delay ", "")
+            .replace("Phaser ", "")
+            .replace("Chorus ", "")
+            .replace("Frequency", "Freq")
+            .replace("Arp Octave Range", "Octaves")
+            .replace("Arp Note Length", "Note Len")
+            .replace("Arp ", "")
+            .replace("Clock Tempo", "Tempo")
+            .replace("Filter 1 Env Pol", "Flt 1 Pol")
+            .replace("Filter 2 Env Pol", "Flt 2 Pol")
+            .replace("Filter Env Amt 2", "Env Amt 2")
+            .replace("Filter 1 Mode", "Flt 1 Mode")
+            .replace("Filter 2 Mode", "Flt 2 Mode")
+            .replace("Filter Routing", "Routing")
+            .replace("Saturation Curve", "Saturation")
+            .replace("Resonance 2", "Reso 2")
+            .replace("Cutoff 2 Link", "Cutoff Link")
+            .replace("Keyfollow Base", "Keyf Base")
+            .replace("Keyfollow 2", "Keyf 2")
+            .replace("Distortion Curve", "Dist Curve")
+            .replace("Distortion Int", "Dist Int")
+            .replace("Analog Boost Tune", "Boost Tune")
+            .replace("Vocoder Mode", "Vocoder")
+            .replace("Input Ringmod", "In Ringmod")
+            .replace("Input Follower", "In Follower")
+            .replace("Osc 2 FltEnv->Pt", "Flt->Pitch")
+            .replace("Osc 2 FltEnv->FM", "Flt->FM")
+            .replace("Osc Init Phase", "Init Phase")
+            .replace("Osc 1 Wave Sel", "Osc 1 Wave")
+            .replace("Osc 2 Wave Sel", "Osc 2 Wave")
+            .replace("Osc 3 Volume", "Osc 3 Vol")
+            .replace("Osc 3 Semitone", "Osc 3 Semi")
+            .replace("Osc 1 Semitone", "Osc 1 Semi")
+            .replace("Osc 1 Keyfollow", "Osc 1 Keyf")
+            .replace("Osc 2 Keyfollow", "Osc 2 Keyf")
+            .replace("Sub Osc Shape", "Sub Shape")
+            .replace("Noise Volume", "Noise Vol")
+            .replace("Ring Modulator", "Ring Mod")
+            .replace("Unison Mode", "Unison")
+            .replace("Unison Detune", "Detune")
+            .replace("Unison PanSpread", "Pan Spread")
+            .replace("Unison LFO Phase", "LFO Phase")
+            .replace("Smooth Mode", "Smooth")
+            .replace("Portamento", "Porta")
+            .replace("2nd Out Select", "2nd Out Sel")
+            .replace("2nd Out Balance", "2nd Out Bal")
+            .replace("Patch Volume", "Patch Vol")
+            .replace("Panorama", "Pan")
+            .replace("Soft Knob 1 Fn", "Soft 1")
+            .replace("Soft Knob 2 Fn", "Soft 2");
 }
 
 void drawStereoMeter(juce::Graphics& g, juce::Rectangle<float> r, float pkL, float pkR, bool clipped) {
@@ -143,7 +229,7 @@ public:
         : juce::Slider(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow),
           owner_(owner), paramId_(std::move(paramId)) {
         setTextBoxIsEditable(false);
-        setTextBoxStyle(juce::Slider::TextBoxBelow, true, 50, 12);
+        setTextBoxStyle(juce::Slider::TextBoxBelow, true, 58, 12);
         setRotaryParameters(-2.3561945f, 2.3561945f, true);
     }
 
@@ -163,6 +249,11 @@ public:
         if (VirusClassicPanel::isMenuTrigger(e))
             return;
         juce::Slider::mouseDoubleClick(e);
+    }
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
+        if (!owner_.scrollWheelEnabled_)
+            return;
+        juce::Slider::mouseWheelMove(e, wheel);
     }
 
 private:
@@ -204,6 +295,15 @@ VirusClassicPanel::VirusClassicPanel(OpenAMVirusClassicProcessor& processor, Cal
     setOpaque(true);
     setLookAndFeel(&laf_);
     setWantsKeyboardFocus(false);
+    lastKnobNorm_.fill(-1.0f);
+    const auto& knobs = knobDefs();
+    for (int i = 0; i < kNumKnobs; ++i) {
+        const size_t idx = static_cast<size_t>(i);
+        const char* id = knobs[idx].paramId;
+        knobRaw_[idx] = processor_.apvts().getRawParameterValue(id);
+        knobParam_[idx] = processor_.apvts().getParameter(id);
+        knobCcEntry_[idx] = processor_.midiCc().findEntry(knobRaw_[idx]);
+    }
     buildTopBarControls();
     for (int i = 0; i < 6; ++i) {
         deepTabBtns_[static_cast<size_t>(i)].setButtonText(kDeepTabNames[i]);
@@ -300,7 +400,7 @@ void VirusClassicPanel::buildTopBarControls() {
     redoBtn_.onClick = [this]() { processor_.performRedo(); updateTopBarReadouts(); };
     addAndMakeVisible(redoBtn_);
 
-    deepBtn_.setTooltip("Toggle collapsible Deep OS 4.90 Editor (Osc 3, FM, Reverb, Phaser, EQ, Vocoder, Mod Matrix)");
+    deepBtn_.setTooltip("Toggle collapsible Deep OS 4.90 Editor (Osc 3, FM, Filters, Reverb, Phaser, Distortion, Vocoder, Velocity, Mod Matrix)");
     deepBtn_.onClick = [this]() {
         setDrawerMode(drawerMode_ == DrawerMode::DeepEdit ? DrawerMode::None : DrawerMode::DeepEdit);
     };
@@ -351,6 +451,7 @@ void VirusClassicPanel::setDrawerMode(DrawerMode mode) {
     if (drawerMode_ == mode)
         return;
     drawerMode_ = mode;
+    invalidateDrawerCache();
     deepBtn_.setToggleState(drawerMode_ == DrawerMode::DeepEdit, juce::dontSendNotification);
     siliconBtn_.setToggleState(drawerMode_ == DrawerMode::Silicon, juce::dontSendNotification);
     if (drawerMode_ == DrawerMode::DeepEdit)
@@ -363,6 +464,8 @@ void VirusClassicPanel::setDrawerMode(DrawerMode mode) {
         }
         deepCards_.clear();
     }
+    if (drawerMode_ == DrawerMode::Silicon && !hasInjectedSnap_)
+        snap_ = processor_.captureUiSnapshot(false);
     const bool showDeep = (drawerMode_ == DrawerMode::DeepEdit);
     for (auto& b : deepTabBtns_)
         b.setVisible(showDeep);
@@ -377,6 +480,7 @@ void VirusClassicPanel::setDrawerMode(DrawerMode mode) {
 void VirusClassicPanel::setDeepEditTab(int tabIdx) {
     deepTab_ = std::clamp(tabIdx, 0, 5);
     if (drawerMode_ == DrawerMode::DeepEdit) {
+        invalidateDrawerCache();
         rebuildDeepEditCards();
         resized();
         repaint();
@@ -399,59 +503,64 @@ void VirusClassicPanel::rebuildDeepEditCards() {
     std::vector<CardSpec> specs;
     if (deepTab_ == 0) {
         specs = {
-            { "OSC 3 & PHASE", 1.10f, { "osc3_mode", "osc3_vol", "osc3_semi", "osc3_detune", "osc_init_phase",
+            { "OSC 3 & PHASE", 1.15f, { "osc3_mode", "osc3_vol", "osc3_semi", "osc3_detune", "osc_init_phase",
                                         "osc1_wave", "osc2_wave", "osc1_semi", "osc1_keyfollow", "osc2_keyfollow" } },
-            { "FM & SATURATION", 0.90f, { "osc_fm_mode", "osc2_flt_env", "osc2_fm_env", "sub_osc_shape",
-                                          "noise_vol", "ringmod_vol", "saturation_curve", "resonance2" } },
-            { "UNISON & INPUT", 0.90f, { "unison_mode", "unison_detune", "unison_pan", "unison_lfo",
-                                         "input_mode", "input_select", "input_ringmod", "input_follower" } },
-            { "VOICE & MASTER", 1.35f, { "key_mode", "pure_tuning", "smooth_mode", "output_select",
-                                         "patch_volume", "panorama", "portamento", "punch_intensity",
-                                         "bender_up", "bender_down", "bender_scale", "soft_knob1_fn", "soft_knob2_fn" } }
+            { "FM & MIXER", 0.95f, { "osc_fm_mode", "sub_osc_shape", "osc2_sync", "osc2_flt_env",
+                                     "osc2_fm_env", "noise_vol", "ringmod_vol" } },
+            { "UNISON & VOICE", 1.15f, { "unison_mode", "key_mode", "smooth_mode", "bender_scale",
+                                         "unison_detune", "unison_pan", "unison_lfo", "portamento",
+                                         "punch_intensity", "bender_up", "bender_down" } },
+            { "MASTER & 2ND OUT", 1.05f, { "output_select", "category1", "category2",
+                                           "patch_volume", "panorama", "transpose", "second_out_bal",
+                                           "soft_knob1_fn", "soft_knob2_fn" } }
         };
     }
     if (deepTab_ == 1) {
         specs = {
-            { "LFO 1", 1.25f, { "lfo1_shape", "lfo1_mode", "lfo1_clock", "lfo1_symmetry", "lfo1_keyfollow",
-                                "lfo1_keytrigger", "lfo1_osc1", "lfo1_osc2", "lfo1_pw", "lfo1_reso",
-                                "lfo1_flt_gain", "lfo1_assign_dst", "lfo1_assign_amt" } },
-            { "LFO 2", 1.25f, { "lfo2_shape", "lfo2_mode", "lfo2_clock", "lfo2_symmetry", "lfo2_keyfollow",
-                                "lfo2_keytrigger", "lfo2_shape12", "lfo2_fm", "lfo2_cutoff1", "lfo2_cutoff2",
-                                "lfo2_pan", "lfo2_assign_dst", "lfo2_assign_amt" } },
-            { "LFO 3", 0.85f, { "lfo3_rate", "lfo3_shape", "lfo3_mode", "lfo3_clock",
-                                "lfo3_keyfollow", "lfo3_dest", "lfo3_amt", "lfo3_fade" } },
-            { "ARPEGGIATOR", 0.85f, { "arp_mode", "arp_pattern", "arp_octave", "arp_hold",
-                                      "arp_clock", "arp_note_len", "arp_swing", "clock_tempo" } }
+            { "LFO 1", 1.28f, { "lfo1_mode", "lfo1_clock", "lfo1_shape", "lfo1_env_mode", "lfo1_symmetry",
+                                "lfo1_keyfollow", "lfo1_keytrigger", "lfo1_osc1", "lfo1_osc2", "lfo1_pw",
+                                "lfo1_reso", "lfo1_flt_gain", "lfo1_assign_dst", "lfo1_assign_amt" } },
+            { "LFO 2", 1.28f, { "lfo2_mode", "lfo2_clock", "lfo2_shape", "lfo2_env_mode", "lfo2_symmetry",
+                                "lfo2_keyfollow", "lfo2_keytrigger", "lfo2_shape12", "lfo2_fm", "lfo2_cutoff1",
+                                "lfo2_cutoff2", "lfo2_pan", "lfo2_assign_dst", "lfo2_assign_amt" } },
+            { "LFO 3", 1.00f, { "lfo3_mode", "lfo3_clock", "lfo3_dest",
+                                "lfo3_rate", "lfo3_shape", "lfo3_keyfollow", "lfo3_amt", "lfo3_fade" } },
+            { "ARPEGGIATOR", 0.84f, { "arp_mode", "arp_clock", "arp_pattern", "arp_octave",
+                                      "arp_hold", "arp_note_len", "arp_swing", "clock_tempo" } }
         };
     }
     if (deepTab_ == 2) {
         specs = {
-            { "REVERB & DELAY (27 MODES)", 1.05f, { "delay_rev_mode", "delay_rev_send", "delay_time", "delay_feedback",
-                                                    "delay_rate", "delay_depth", "delay_lfo_shape", "delay_color", "delay_clock" } },
-            { "REVERB & FILTER 2", 1.00f, { "reverb_type", "reverb_decay", "reverb_damping", "reverb_predelay",
-                                            "flt_env_amt2", "flt_keyfollow2", "flt1_mode", "flt2_mode", "flt_routing" } },
-            { "6-STAGE PHASER", 0.90f, { "phaser_mode", "phaser_mix", "phaser_rate", "phaser_depth",
+            { "DELAY & SEND", 1.25f, { "delay_rev_mode", "delay_lfo_shape", "delay_clock",
+                                       "delay_rev_send", "delay_time", "delay_feedback", "delay_rate",
+                                       "delay_depth", "delay_color" } },
+            { "REVERB", 0.85f, { "reverb_type", "reverb_predelay", "reverb_feedback",
+                                 "reverb_decay", "reverb_damping" } },
+            { "6-STAGE PHASER", 1.00f, { "phaser_mode", "phaser_mix", "phaser_rate", "phaser_depth",
                                          "phaser_freq", "phaser_feedback", "phaser_spread" } },
-            { "CHORUS & ANALOG BOOST", 0.95f, { "chorus_mix", "chorus_rate", "chorus_depth", "chorus_delay",
-                                                "chorus_feedback", "chorus_lfo", "analog_boost", "analog_boost_tn" } }
+            { "CHORUS", 0.95f, { "chorus_lfo", "chorus_mix", "chorus_rate", "chorus_depth",
+                                 "chorus_delay", "chorus_feedback" } }
         };
     }
     if (deepTab_ == 3) {
         specs = {
-            { "3-BAND EQ / BASSCIRCUIT (14 MODES)", 1.0f, { "eq_mode", "eq_low_freq", "eq_low_gain", "eq_mid_freq",
-                                                            "eq_mid_gain", "eq_mid_q", "eq_high_freq", "eq_high_gain" } },
-            { "32-BAND VOCODER", 1.0f, { "vocoder_mode", "vocoder_mod_off", "vocoder_mod_spd", "vocoder_mod_q",
-                                         "vocoder_balance", "vocoder_spec", "vocoder_atk", "vocoder_rel" } }
+            { "FILTERS & SATURATION", 1.45f, { "flt1_mode", "flt2_mode", "flt_routing", "flt1_env_pol",
+                                               "flt2_env_pol", "saturation_curve", "resonance2", "flt_env_amt2",
+                                               "flt_keyfollow2", "cutoff_link", "flt_keyfollow_base" } },
+            { "DISTORTION & BOOST", 0.90f, { "distortion_curve", "distortion_int",
+                                             "analog_boost", "analog_boost_tn" } },
+            { "VOCODER & INPUT", 1.05f, { "vocoder_mode", "input_mode", "input_select",
+                                          "input_ringmod", "input_follower" } }
         };
     }
     if (deepTab_ == 4) {
         specs = {
-            { "ASSIGN 1", 1.0f, { "mod1_src", "mod1_dst1", "mod1_amt1" } },
-            { "ASSIGN 2", 1.25f, { "mod2_src", "mod2_dst1", "mod2_amt1", "mod2_dst2", "mod2_amt2" } },
-            { "ASSIGN 3", 1.0f, { "mod3_src", "mod3_dst1", "mod3_amt1" } },
-            { "ASSIGN 4", 1.0f, { "mod4_src", "mod4_dst1", "mod4_amt1" } },
-            { "ASSIGN 5", 1.0f, { "mod5_src", "mod5_dst1", "mod5_amt1" } },
-            { "ASSIGN 6", 1.0f, { "mod6_src", "mod6_dst1", "mod6_amt1" } }
+            { "ASSIGN 1", 0.60f, { "mod1_src", "mod1_dst1", "mod1_amt1" } },
+            { "ASSIGN 2", 0.95f, { "mod2_src", "mod2_dst1", "mod2_amt1", "mod2_dst2", "mod2_amt2" } },
+            { "ASSIGN 3", 1.35f, { "mod3_src", "mod3_dst1", "mod3_amt1",
+                                   "mod3_dst2", "mod3_amt2", "mod3_dst3", "mod3_amt3" } },
+            { "VELOCITY", 1.30f, { "vel_osc1_shape", "vel_osc2_shape", "vel_pw", "vel_fm_amt", "vel_flt1_env",
+                                   "vel_flt2_env", "vel_reso1", "vel_reso2", "vel_volume", "vel_panorama" } }
         };
     }
     if (deepTab_ == 5) {
@@ -493,7 +602,7 @@ void VirusClassicPanel::rebuildDeepEditCards() {
         std::vector<const ParamSpec*> knobs;
         for (const char* id : cs.ids) {
             const auto* ps = findParamSpec(id);
-            if (ps == nullptr)
+            if (ps == nullptr || processor_.apvts().getParameter(ps->id) == nullptr)
                 continue;
             if (ps->choices != nullptr && ps->numChoices > 1) {
                 combos.push_back(ps);
@@ -506,75 +615,41 @@ void VirusClassicPanel::rebuildDeepEditCards() {
         const float innerW = card.bounds.getWidth() - 20.0f;
         float nextY = card.bounds.getY() + 26.0f;
 
-        auto shortCaption = [this](const char* rawName) -> juce::String {
-            juce::String s(rawName);
-            s = s.replace("Osc 2 FltEnv->Pt", "Flt->Pitch")
-                 .replace("Osc 2 FltEnv->FM", "Flt->FM")
-                 .replace("Unison PanSpread", "Pan Spread")
-                 .replace("Unison LFO Phase", "LFO Phase")
-                 .replace("Unison Detune", "Detune")
-                 .replace("Input Ringmod", "In Ringmod")
-                 .replace("Input Follower", "In Follower")
-                 .replace("Soft Knob 1 Fn", "Soft 1")
-                 .replace("Soft Knob 2 Fn", "Soft 2")
-                 .replace("Patch Volume", "Patch Vol")
-                 .replace("Panorama", "Pan")
-                 .replace("Filter Env Amt 2", "Env Amt 2")
-                 .replace("Analog Boost Tune", "Boost Tune")
-                 .replace("Chorus LFO Shape", "LFO Shape")
-                 .replace("Delay Rate / Pred", "Rate / Pred")
-                 .replace("Delay/Rev Send", "Send")
-                 .replace("Delay/Rev Color", "Color")
-                 .replace("Delay LFO Shape", "LFO Shape")
-                 .replace("Noise Volume", "Noise Vol")
-                 .replace("Ring Modulator", "Ring Mod")
-                 .replace("Osc 3 Semitone", "Osc 3 Semi")
-                 .replace("Osc 1 Semitone", "Osc 1 Semi")
-                 .replace("Osc 1 Keyfollow", "Osc 1 Keyf")
-                 .replace("Osc 2 Keyfollow", "Osc 2 Keyf")
-                 .replace("Voc Spectral Bal", "Spectral Bal")
-                 .replace("Arp Octave Range", "Octaves")
-                 .replace("Arp Note Length", "Note Len");
-            if (deepTab_ == 5) {
-                if (s.endsWith("Vol")) return "VOL";
-                if (s.endsWith("Pan")) return "PAN";
-            }
-            return s;
-        };
-
         if (!combos.empty()) {
             const int nC = static_cast<int>(combos.size());
-            const int cCols = (deepTab_ == 4) ? 1
-                            : (nC <= 3 && innerW >= 240.0f ? nC : (innerW > 420.0f ? 3 : 2));
+            const int cCols = (nC <= 4 && innerW >= float(nC) * 96.0f) ? nC : (innerW > 420.0f ? 3 : 2);
             const int cRows = (nC + cCols - 1) / cCols;
-            const float cellW = (nC == 1 && deepTab_ != 4) ? std::min(innerW, 190.0f) : (innerW / float(cCols));
-            const float rowH = (deepTab_ == 4 && cRows >= 3) ? 38.0f : 33.0f;
+            const float cellW = (nC == 1) ? std::min(innerW, 200.0f) : (innerW / float(cCols));
+            constexpr float kRowH = 33.0f;
             for (int i = 0; i < nC; ++i) {
                 const auto* ps = combos[static_cast<size_t>(i)];
                 const int col = i % cCols;
                 const int row = i / cCols;
                 const float x = innerX + float(col) * cellW + 2.0f;
-                const float y = nextY + float(row) * rowH;
+                const float y = nextY + float(row) * kRowH;
                 auto cbWidget = std::make_unique<DeepParamCombo>(*this, ps->id);
+                cbWidget->setTooltip(ps->name);
                 for (int c = 0; c < ps->numChoices; ++c)
                     cbWidget->addItem(ps->choices[c], c + 1);
                 cbWidget->setBounds(juce::roundToInt(x), juce::roundToInt(y + 10.0f),
-                                    juce::roundToInt(cellW - 4.0f), 20);
+                                    std::max(40, juce::roundToInt(cellW - 4.0f)), 20);
                 addAndMakeVisible(*cbWidget);
                 auto att = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
                     processor_.apvts(), ps->id, *cbWidget);
-                card.captions.emplace_back(shortCaption(ps->name));
+                card.captions.emplace_back(shortDeepCaption(ps->name, deepTab_));
                 card.captionRects.push_back({ x, y, cellW - 4.0f, 10.0f });
                 card.widgets.push_back(std::move(cbWidget));
                 card.comboAtts.push_back(std::move(att));
             }
-            nextY += float(cRows) * rowH + 6.0f;
+            nextY += float(cRows) * kRowH + 6.0f;
         }
 
         if (!knobs.empty()) {
             const float remH = card.bounds.getBottom() - nextY - 10.0f;
-            int kRows = (deepTab_ == 5 || (deepTab_ == 4 && knobs.size() == 1)) ? static_cast<int>(knobs.size())
-                      : ((static_cast<int>(knobs.size()) > 5 && remH >= 108.0f) ? 2 : 1);
+            // Keep Assign 3 dst/amt pairs side-by-side on a single row when width permits.
+            const int maxOneRow = (deepTab_ == 4 && innerW >= 420.0f) ? 6 : 5;
+            int kRows = (deepTab_ == 5) ? static_cast<int>(knobs.size())
+                      : ((static_cast<int>(knobs.size()) > maxOneRow && remH >= 108.0f) ? 2 : 1);
             kRows = std::clamp(kRows, 1, 2);
             const int kCols = (static_cast<int>(knobs.size()) + kRows - 1) / kRows;
             const float cellW = innerW / float(kCols);
@@ -586,16 +661,17 @@ void VirusClassicPanel::rebuildDeepEditCards() {
                 const float x = innerX + float(col) * cellW;
                 const float y = nextY + float(row) * cellH;
                 auto sl = std::make_unique<DeepParamSlider>(*this, ps->id);
-                sl->setScrollWheelEnabled(scrollWheelEnabled_);
-                const int sw = juce::roundToInt(std::min(cellW - 4.0f, (cellH >= 72.0f) ? 66.0f : ((cellH >= 64.0f) ? 62.0f : 56.0f)));
-                const int sh = juce::roundToInt(std::min(cellH - 13.0f, (cellH >= 72.0f) ? 56.0f : ((cellH >= 64.0f) ? 52.0f : 47.0f)));
+                sl->setTooltip(ps->name);
+                const float capW = (cellH >= 72.0f) ? 66.0f : ((cellH >= 64.0f) ? 62.0f : 56.0f);
+                const float capH = (cellH >= 72.0f) ? 56.0f : ((cellH >= 64.0f) ? 52.0f : 47.0f);
+                const int sw = std::max(34, juce::roundToInt(std::min(cellW - 4.0f, capW)));
+                const int sh = std::max(32, juce::roundToInt(std::min(cellH - 13.0f, capH)));
                 const int knobY = juce::roundToInt(y + 12.0f + 0.5f * std::max(0.0f, cellH - 13.0f - float(sh)));
-                sl->setBounds(juce::roundToInt(x + 0.5f * (cellW - float(sw))), knobY,
-                              std::max(34, sw), std::max(32, sh));
+                sl->setBounds(juce::roundToInt(x + 0.5f * (cellW - float(sw))), knobY, sw, sh);
                 addAndMakeVisible(*sl);
                 auto att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
                     processor_.apvts(), ps->id, *sl);
-                card.captions.emplace_back(shortCaption(ps->name));
+                card.captions.emplace_back(shortDeepCaption(ps->name, deepTab_));
                 // Anchor caption directly above each rotary dial instead of floating at cell top
                 card.captionRects.push_back({ x + 1.0f, float(knobY) - 12.5f, cellW - 2.0f, 11.0f });
                 card.widgets.push_back(std::move(sl));
@@ -702,9 +778,53 @@ void VirusClassicPanel::releaseAllPerformanceInputs() {
     repaint();
 }
 
+void VirusClassicPanel::invalidateDrawerCache() noexcept {
+    drawerCache_ = {};
+    cachedDrawerScale_ = 0.0f;
+    cachedDrawerMode_ = DrawerMode::None;
+    cachedDrawerTab_ = -1;
+}
+
+void VirusClassicPanel::repaintRect(juce::Rectangle<float> r) {
+    repaint(r.getSmallestIntegerContainer());
+}
+
+void VirusClassicPanel::repaintKnob(int knobIdx) {
+    if (knobIdx >= 0 && knobIdx < kNumKnobs)
+        repaintRect(knobDirtyRect(knobDefs()[static_cast<size_t>(knobIdx)]));
+}
+
+void VirusClassicPanel::repaintSwitch(int switchIdx) {
+    if (switchIdx >= 0 && switchIdx < kNumSwitches)
+        repaintRect(switchDirtyRect(switchDefs()[static_cast<size_t>(switchIdx)]));
+}
+
+void VirusClassicPanel::syncCachedControlState() {
+    const auto& knobs = knobDefs();
+    const bool anyLearning = processor_.midiCc().isLearning();
+    lastLearningKnob_ = -1;
+    for (int i = 0; i < kNumKnobs; ++i) {
+        const size_t idx = static_cast<size_t>(i);
+        lastKnobNorm_[idx] = knobNormValue(i);
+        if (anyLearning && lastLearningKnob_ < 0 && processor_.midiCc().isLearning(knobs[idx].paramId))
+            lastLearningKnob_ = i;
+    }
+    uint32_t mask = 0u;
+    const auto& switches = switchDefs();
+    for (int i = 0; i < kNumSwitches; ++i) {
+        const auto& sw = switches[static_cast<size_t>(i)];
+        if (sw.hwSwitch >= 0 && sw.hwSwitch < 32 &&
+            processor_.isPanelSwitchDown[sw.hwSwitch].load(std::memory_order_relaxed))
+            mask |= (1u << static_cast<uint32_t>(i));
+    }
+    lastSwitchDownMask_ = mask;
+    lastReducedMotion_ = reducedMotion_;
+}
+
 void VirusClassicPanel::setInjectedSnapshot(const OpenAMVirusClassicProcessor::UiSnapshot& snap) {
     hasInjectedSnap_ = true;
     snap_ = snap;
+    syncCachedControlState();
     updateTopBarReadouts();
     repaint();
 }
@@ -718,6 +838,8 @@ void VirusClassicPanel::refreshFromProcessor() {
     if (hasInjectedSnap_)
         return;
     snap_ = processor_.captureUiSnapshot(false);
+    lastPatchLabelSeq_ = processor_.getPatchLabelSeq();
+    syncCachedControlState();
     updateTopBarReadouts();
     repaint();
 }
@@ -738,23 +860,198 @@ void VirusClassicPanel::updateTopBarReadouts() {
 void VirusClassicPanel::timerCallback() {
     if (hasInjectedSnap_)
         return;
-    const auto toast = processor_.getStatusToast();
-    bool toastChanged = false;
-    if (toast.isNotEmpty() && toast != lastToast_) {
-        lastToast_ = toast;
-        toastTicks_ = 90;
-        toastChanged = true;
+
+    const bool canU = processor_.canUndo();
+    const bool canR = processor_.canRedo();
+    if (undoBtn_.isEnabled() != canU)
+        undoBtn_.setEnabled(canU);
+    if (redoBtn_.isEnabled() != canR)
+        redoBtn_.setEnabled(canR);
+
+    const uint64_t toastSeq = processor_.getStatusToastSeq();
+    bool toastUpdated = false;
+    if (toastSeq != lastToastSeq_) {
+        lastToastSeq_ = toastSeq;
+        lastToast_ = processor_.getStatusToast();
+        toastTicks_ = lastToast_.isNotEmpty() ? 90 : 0;
+        toastUpdated = true;
     }
-    if (toastTicks_ > 0 && --toastTicks_ == 0)
-        toastChanged = true;
+    if (!toastUpdated && toastTicks_ > 0 && --toastTicks_ == 0)
+        toastUpdated = true;
+    if (toastUpdated)
+        repaintRect(toastDirtyRect());
+
+    const auto& knobs = knobDefs();
+    const bool anyLearning = processor_.midiCc().isLearning();
+    int learningKnob = -1;
+    for (int i = 0; i < kNumKnobs; ++i) {
+        const size_t idx = static_cast<size_t>(i);
+        const float norm = knobNormValue(i);
+        if (anyLearning && learningKnob < 0 && processor_.midiCc().isLearning(knobs[idx].paramId))
+            learningKnob = i;
+        if (std::abs(norm - lastKnobNorm_[idx]) > 0.0005f) {
+            lastKnobNorm_[idx] = norm;
+            repaintRect(knobDirtyRect(knobs[idx]));
+        }
+    }
+    if (learningKnob != lastLearningKnob_) {
+        repaintKnob(lastLearningKnob_);
+        repaintKnob(learningKnob);
+        lastLearningKnob_ = learningKnob;
+    }
+
+    uint32_t swMask = 0u;
+    const auto& switches = switchDefs();
+    for (int i = 0; i < kNumSwitches; ++i) {
+        const auto& sw = switches[static_cast<size_t>(i)];
+        if (sw.hwSwitch >= 0 && sw.hwSwitch < 32 &&
+            processor_.isPanelSwitchDown[sw.hwSwitch].load(std::memory_order_relaxed))
+            swMask |= (1u << static_cast<uint32_t>(i));
+    }
+    const uint32_t swDiff = swMask ^ lastSwitchDownMask_;
+    if (swDiff != 0u) {
+        lastSwitchDownMask_ = swMask;
+        for (int i = 0; i < kNumSwitches; ++i) {
+            if ((swDiff & (1u << static_cast<uint32_t>(i))) != 0u)
+                repaintRect(switchDirtyRect(switches[static_cast<size_t>(i)]));
+        }
+    }
 
     const auto next = processor_.captureUiSnapshot(false);
-    const bool diff = snapshotsDiffer(snap_, next, drawerMode_ == DrawerMode::Silicon);
-    if (!diff && !toastChanged)
+    const bool siliconOpen = (drawerMode_ == DrawerMode::Silicon);
+
+    const bool lcdChanged =
+        std::memcmp(snap_.lcdLine0, next.lcdLine0, 16) != 0 ||
+        std::memcmp(snap_.lcdLine1, next.lcdLine1, 16) != 0 ||
+        snap_.hasLcdRaw != next.hasLcdRaw ||
+        (next.hasLcdRaw && (std::memcmp(snap_.lcdRaw0, next.lcdRaw0, 16) != 0 ||
+                            std::memcmp(snap_.lcdRaw1, next.lcdRaw1, 16) != 0 ||
+                            std::memcmp(snap_.lcdCgram, next.lcdCgram, 64) != 0));
+    if (lcdChanged) {
+        std::memcpy(snap_.lcdLine0, next.lcdLine0, sizeof(snap_.lcdLine0));
+        std::memcpy(snap_.lcdLine1, next.lcdLine1, sizeof(snap_.lcdLine1));
+        std::memcpy(snap_.lcdRaw0, next.lcdRaw0, sizeof(snap_.lcdRaw0));
+        std::memcpy(snap_.lcdRaw1, next.lcdRaw1, sizeof(snap_.lcdRaw1));
+        std::memcpy(snap_.lcdCgram, next.lcdCgram, sizeof(snap_.lcdCgram));
+        snap_.hasLcdRaw = next.hasLcdRaw;
+        repaintRect(lcdDirtyRect());
+    }
+
+    const uint64_t ledDiff = snap_.ledBits ^ next.ledBits;
+    if (ledDiff != 0ULL) {
+        snap_.ledBits = next.ledBits;
+        for (const auto& led : matrixLedDefs()) {
+            if (led.bitIdx >= 0 && led.bitIdx < 56 &&
+                ((ledDiff >> static_cast<uint64_t>(led.bitIdx)) & 1ULL) != 0ULL)
+                repaintRect(ledDirtyRect(led.cx, led.cy, led.radius));
+        }
+    }
+
+    const bool prevReduced = lastReducedMotion_;
+    lastReducedMotion_ = reducedMotion_;
+    const bool lfo1LedChanged =
+        std::abs(effectiveLfoLed(snap_.lfo1LedPwm, prevReduced) -
+                 effectiveLfoLed(next.lfo1LedPwm, reducedMotion_)) > 0.005f;
+    const bool lfo2LedChanged =
+        std::abs(effectiveLfoLed(snap_.lfo2LedPwm, prevReduced) -
+                 effectiveLfoLed(next.lfo2LedPwm, reducedMotion_)) > 0.005f;
+    if (lfo1LedChanged) {
+        const auto p1 = lfo1RateLedPos();
+        repaintRect(ledDirtyRect(p1.x, p1.y, 4.3f));
+    }
+    if (lfo2LedChanged) {
+        const auto p2 = lfo2RateLedPos();
+        repaintRect(ledDirtyRect(p2.x, p2.y, 4.3f));
+    }
+
+    if (std::abs(snap_.pitchBend - next.pitchBend) > 0.001f) {
+        snap_.pitchBend = next.pitchBend;
+        repaintRect(wheelDirtyRect(Rects::pitchWheel()));
+    }
+    if (std::abs(snap_.modWheel - next.modWheel) > 0.001f) {
+        snap_.modWheel = next.modWheel;
+        repaintRect(wheelDirtyRect(Rects::modWheel()));
+    }
+    if (snap_.heldNotesLo != next.heldNotesLo || snap_.heldNotesHi != next.heldNotesHi) {
+        snap_.heldNotesLo = next.heldNotesLo;
+        snap_.heldNotesHi = next.heldNotesHi;
+        repaintRect(keybedDirtyRect());
+    }
+
+    const bool mainMeterChanged =
+        snap_.clipped != next.clipped ||
+        std::abs(snap_.outPeak[0] - next.outPeak[0]) > 0.004f ||
+        std::abs(snap_.outPeak[1] - next.outPeak[1]) > 0.004f;
+    if (mainMeterChanged) {
+        snap_.clipped = next.clipped;
+        snap_.outPeak[0] = next.outPeak[0];
+        snap_.outPeak[1] = next.outPeak[1];
+        repaintRect(meterRect_.expanded(2.0f));
+    }
+
+    const uint64_t patchLabelSeq = processor_.getPatchLabelSeq();
+    const bool headerChanged =
+        snap_.currentBank != next.currentBank ||
+        snap_.currentProgram != next.currentProgram ||
+        snap_.activeSlot != next.activeSlot ||
+        snap_.usingBundledRom != next.usingBundledRom ||
+        lastPatchLabelSeq_ != patchLabelSeq;
+    if (headerChanged) {
+        snap_.currentBank = next.currentBank;
+        snap_.currentProgram = next.currentProgram;
+        snap_.activeSlot = next.activeSlot;
+        snap_.usingBundledRom = next.usingBundledRom;
+        lastPatchLabelSeq_ = patchLabelSeq;
+        updateTopBarReadouts();
+    }
+
+    if (!siliconOpen) {
+        if (lfo1LedChanged) snap_.lfo1LedPwm = next.lfo1LedPwm;
+        if (lfo2LedChanged) snap_.lfo2LedPwm = next.lfo2LedPwm;
         return;
-    snap_ = next;
-    updateTopBarReadouts();
-    repaint();
+    }
+
+    const auto sArea = siliconArea();
+    if (lcdChanged || headerChanged || snap_.mcuPc != next.mcuPc ||
+        snap_.booted != next.booted || snap_.numBanks != next.numBanks) {
+        snap_.mcuPc = next.mcuPc;
+        snap_.booted = next.booted;
+        snap_.numBanks = next.numBanks;
+        repaintRect(siliconCardRect(sArea, 0));
+    }
+    const bool silDspChanged =
+        lfo1LedChanged || lfo2LedChanged ||
+        snap_.dspPc != next.dspPc || snap_.activeVoices != next.activeVoices ||
+        snap_.unknownOps != next.unknownOps ||
+        std::abs(snap_.dspLoadPct - next.dspLoadPct) > 0.2f ||
+        std::abs(snap_.hostCpuPct - next.hostCpuPct) > 0.2f ||
+        std::abs(snap_.lfo1LedPwm - next.lfo1LedPwm) > 0.005f ||
+        std::abs(snap_.lfo2LedPwm - next.lfo2LedPwm) > 0.005f;
+    if (silDspChanged) {
+        snap_.dspPc = next.dspPc;
+        snap_.activeVoices = next.activeVoices;
+        snap_.unknownOps = next.unknownOps;
+        snap_.dspLoadPct = next.dspLoadPct;
+        snap_.hostCpuPct = next.hostCpuPct;
+        snap_.lfo1LedPwm = next.lfo1LedPwm;
+        snap_.lfo2LedPwm = next.lfo2LedPwm;
+        repaintRect(siliconCardRect(sArea, 1));
+    }
+    bool auxPeakChanged = mainMeterChanged || std::abs(snap_.limiterGrDb - next.limiterGrDb) > 0.05f;
+    for (int i = 2; i < 6; ++i) {
+        if (std::abs(snap_.outPeak[i] - next.outPeak[i]) > 0.004f)
+            auxPeakChanged = true;
+    }
+    if (auxPeakChanged) {
+        for (int i = 2; i < 6; ++i)
+            snap_.outPeak[i] = next.outPeak[i];
+        snap_.limiterGrDb = next.limiterGrDb;
+        repaintRect(siliconCardRect(sArea, 2));
+    }
+    if (std::memcmp(snap_.scope.data(), next.scope.data(), sizeof(snap_.scope)) != 0) {
+        snap_.scope = next.scope;
+        repaintRect(siliconCardRect(sArea, 3));
+    }
 }
 
 void VirusClassicPanel::ensureStaticCache(float physicalScale) {
@@ -769,6 +1066,72 @@ void VirusClassicPanel::ensureStaticCache(float physicalScale) {
     juce::Graphics cg(staticCache_);
     cg.addTransform(juce::AffineTransform::scale(clamped));
     drawStaticControlDeck(cg, fonts_);
+}
+
+void VirusClassicPanel::ensureDrawerCache(float physicalScale) {
+    if (drawerMode_ == DrawerMode::None) {
+        invalidateDrawerCache();
+        return;
+    }
+    const float clamped = std::clamp(physicalScale, 0.5f, 3.0f);
+    const int tabKey = (drawerMode_ == DrawerMode::DeepEdit) ? deepTab_ : -1;
+    if (drawerCache_.isValid() &&
+        std::abs(clamped - cachedDrawerScale_) < 0.02f &&
+        cachedDrawerMode_ == drawerMode_ &&
+        cachedDrawerTab_ == tabKey)
+        return;
+
+    const int pw = std::max(1, static_cast<int>(std::ceil(kBaseW * clamped)));
+    const int ph = std::max(1, static_cast<int>(std::ceil(kDrawerH * clamped)));
+    drawerCache_ = juce::Image(juce::Image::ARGB, pw, ph, true);
+    cachedDrawerScale_ = clamped;
+    cachedDrawerMode_ = drawerMode_;
+    cachedDrawerTab_ = tabKey;
+
+    juce::Graphics cg(drawerCache_);
+    cg.addTransform(juce::AffineTransform::scale(clamped));
+    drawMahoganyWood(cg, { 0.0f, 0.0f, 38.0f, kDrawerH }, false, 104729);
+    drawMahoganyWood(cg, { 1802.0f, 0.0f, 38.0f, kDrawerH }, false, 1299709);
+
+    const auto inner = juce::Rectangle<float>(38.0f, 0.0f, 1764.0f, kDrawerH);
+    juce::ColourGradient bg(Palette::kRedShade.darker(0.28f), inner.getX(), inner.getY(),
+                            Palette::kDrawerBg, inner.getX(), inner.getBottom(), false);
+    cg.setGradientFill(bg);
+    cg.fillRect(inner);
+    cg.setColour(Palette::kRedLit.withAlpha(0.45f));
+    cg.fillRect(inner.getX(), inner.getY(), inner.getWidth(), 1.5f);
+
+    if (drawerMode_ == DrawerMode::Silicon) {
+        static constexpr const char* kSilTitles[4] = {
+            "SAB 80C535-N  (12 MHz)",
+            "DSP56362  (108 / 100 MHz)",
+            "ESAI 24-BIT OUT  (46,875 Hz)",
+            "OSCILLOSCOPE  (OUT 1 L+R)"
+        };
+        const auto area = siliconArea().translated(0.0f, -kBaseH);
+        for (int i = 0; i < 4; ++i) {
+            const auto cr = siliconCardRect(area, i);
+            const float tw = juce::GlyphArrangement::getStringWidth(fonts_.label(11.6f), kSilTitles[i]) + 26.0f;
+            const float maxTw = std::max(80.0f, cr.getWidth() - 32.0f);
+            drawNotchedZone(cg, cr.getX(), cr.getY(), cr.getWidth(), cr.getHeight(),
+                            std::clamp(tw, 80.0f, maxTw), 17.0f, kSilTitles[i], fonts_);
+        }
+        return;
+    }
+
+    for (const auto& card : deepCards_) {
+        const auto cb = card.bounds.translated(0.0f, -kBaseH);
+        const float textW = juce::GlyphArrangement::getStringWidth(fonts_.label(11.6f), card.title) + 24.0f;
+        const float maxTw = std::max(42.0f, cb.getWidth() - 26.0f);
+        drawNotchedZone(cg, cb.getX(), cb.getY(), cb.getWidth(), cb.getHeight(),
+                        std::clamp(textW, 42.0f, maxTw), 17.0f, card.title.toRawUTF8(), fonts_);
+        cg.setColour(Palette::kInkSoft.withAlpha(0.92f));
+        cg.setFont(fonts_.cond(8.4f));
+        for (size_t i = 0; i < card.captions.size(); ++i) {
+            cg.drawText(card.captions[i].toUpperCase(), card.captionRects[i].translated(0.0f, -kBaseH),
+                        juce::Justification::centred, true);
+        }
+    }
 }
 
 void VirusClassicPanel::paintTopBar(juce::Graphics& g) {
@@ -806,23 +1169,11 @@ void VirusClassicPanel::paintTopBar(juce::Graphics& g) {
     drawStereoMeter(g, meterRect_, snap_.outPeak[0], snap_.outPeak[1], snap_.clipped);
 }
 
-void VirusClassicPanel::paintSiliconInspector(juce::Graphics& g, juce::Rectangle<float> area) {
-    const float gap = 14.0f;
-    const float cw = (area.getWidth() - 3.0f * gap) * 0.25f;
-    auto cardRect = [&](int idx) {
-        return juce::Rectangle<float>(area.getX() + float(idx) * (cw + gap), area.getY(), cw, area.getHeight());
-    };
-    auto drawCardFrame = [&](int idx, const char* title) {
-        const auto cr = cardRect(idx);
-        const float tw = juce::GlyphArrangement::getStringWidth(fonts_.label(11.6f), title) + 26.0f;
-        drawNotchedZone(g, cr.getX(), cr.getY(), cr.getWidth(), cr.getHeight(),
-                        std::clamp(tw, 80.0f, cr.getWidth() - 32.0f), 17.0f, title, fonts_);
-        return cr.withTrimmedTop(24.0f).reduced(14.0f, 8.0f);
-    };
-
+void VirusClassicPanel::paintSiliconInspector(juce::Graphics& g, juce::Rectangle<float> area,
+                                              juce::Rectangle<float> clip) {
     // Card 0: SAB 80C535-N MCU
-    {
-        const auto r = drawCardFrame(0, "SAB 80C535-N  (12 MHz)");
+    if (const auto cr = siliconCardRect(area, 0); clip.intersects(cr)) {
+        const auto r = cr.withTrimmedTop(24.0f).reduced(14.0f, 8.0f);
         g.setFont(fonts_.code(12.2f));
         g.setColour(Palette::kInkSoft);
         float y = r.getY() + 6.0f;
@@ -844,8 +1195,8 @@ void VirusClassicPanel::paintSiliconInspector(juce::Graphics& g, juce::Rectangle
     }
 
     // Card 1: DSP56362
-    {
-        const auto r = drawCardFrame(1, "DSP56362  (108 / 100 MHz)");
+    if (const auto cr = siliconCardRect(area, 1); clip.intersects(cr)) {
+        const auto r = cr.withTrimmedTop(24.0f).reduced(14.0f, 8.0f);
         g.setFont(fonts_.code(12.2f));
         float y = r.getY() + 6.0f;
         auto row = [&](const juce::String& k, const juce::String& v, juce::Colour vc = Palette::kInkWhite) {
@@ -873,8 +1224,8 @@ void VirusClassicPanel::paintSiliconInspector(juce::Graphics& g, juce::Rectangle
     }
 
     // Card 2: ESAI 24-bit Outputs
-    {
-        const auto r = drawCardFrame(2, "ESAI 24-BIT OUT  (46,875 Hz)");
+    if (const auto cr = siliconCardRect(area, 2); clip.intersects(cr)) {
+        const auto r = cr.withTrimmedTop(24.0f).reduced(14.0f, 8.0f);
         const char* names[3] = { "OUT 1 (MAIN)", "OUT 2 (AUX A)", "OUT 3 (AUX B)" };
         float y = r.getY() + 10.0f;
         for (int b = 0; b < 3; ++b) {
@@ -898,8 +1249,8 @@ void VirusClassicPanel::paintSiliconInspector(juce::Graphics& g, juce::Rectangle
     }
 
     // Card 3: Live Oscilloscope
-    {
-        const auto r = drawCardFrame(3, "OSCILLOSCOPE  (OUT 1 L+R)");
+    if (const auto cr = siliconCardRect(area, 3); clip.intersects(cr)) {
+        const auto r = cr.withTrimmedTop(24.0f).reduced(14.0f, 8.0f);
         const auto scope = r.reduced(2.0f, 8.0f);
         g.setColour(juce::Colour(0xFF0A1408u));
         g.fillRoundedRectangle(scope, 4.0f);
@@ -942,55 +1293,43 @@ void VirusClassicPanel::paintSiliconInspector(juce::Graphics& g, juce::Rectangle
     }
 }
 
-void VirusClassicPanel::paintDrawer(juce::Graphics& g) {
+void VirusClassicPanel::paintDrawer(juce::Graphics& g, float physicalScale, juce::Rectangle<float> clip) {
     if (drawerMode_ == DrawerMode::None)
         return;
-    const auto drawer = juce::Rectangle<float>(0.0f, kBaseH, kBaseW, kDrawerH);
-    drawMahoganyWood(g, { 0.0f, kBaseH, 38.0f, kDrawerH }, false, 104729);
-    drawMahoganyWood(g, { 1802.0f, kBaseH, 38.0f, kDrawerH }, false, 1299709);
-
-    const auto inner = juce::Rectangle<float>(38.0f, kBaseH, 1764.0f, kDrawerH);
-    juce::ColourGradient bg(Palette::kRedShade.darker(0.28f), inner.getX(), inner.getY(),
-                            Palette::kDrawerBg, inner.getX(), inner.getBottom(), false);
-    g.setGradientFill(bg);
-    g.fillRect(inner);
-    g.setColour(Palette::kRedLit.withAlpha(0.45f));
-    g.fillRect(inner.getX(), inner.getY(), inner.getWidth(), 1.5f);
-
-    if (drawerMode_ == DrawerMode::Silicon) {
-        paintSiliconInspector(g, { 48.0f, kBaseH + 14.0f, kBaseW - 96.0f, kDrawerH - 28.0f });
-        return;
-    }
-
-    for (const auto& card : deepCards_) {
-        const float textW = juce::GlyphArrangement::getStringWidth(fonts_.label(11.6f), card.title) + 24.0f;
-        const float tabW = std::clamp(textW, 42.0f, card.bounds.getWidth() - 26.0f);
-        drawNotchedZone(g, card.bounds.getX(), card.bounds.getY(), card.bounds.getWidth(), card.bounds.getHeight(),
-                        tabW, 17.0f, card.title.toRawUTF8(), fonts_);
-        g.setColour(Palette::kInkSoft.withAlpha(0.92f));
-        g.setFont(fonts_.cond(8.4f));
-        for (size_t i = 0; i < card.captions.size(); ++i)
-            g.drawText(card.captions[i].toUpperCase(), card.captionRects[i], juce::Justification::centred, true);
-    }
+    ensureDrawerCache(physicalScale);
+    g.drawImage(drawerCache_, 0, static_cast<int>(kBaseH), static_cast<int>(kBaseW), static_cast<int>(kDrawerH),
+                0, 0, drawerCache_.getWidth(), drawerCache_.getHeight());
+    if (drawerMode_ == DrawerMode::Silicon)
+        paintSiliconInspector(g, siliconArea(), clip);
 }
 
 void VirusClassicPanel::paint(juce::Graphics& g) {
-    ensureStaticCache(g.getInternalContext().getPhysicalPixelScaleFactor());
-    g.drawImage(staticCache_, 0, 0, static_cast<int>(kBaseW), static_cast<int>(kBaseH),
-                0, 0, staticCache_.getWidth(), staticCache_.getHeight());
+    const auto clip = g.getClipBounds().toFloat();
+    const float physScale = g.getInternalContext().getPhysicalPixelScaleFactor();
 
-    paintTopBar(g);
+    if (clip.intersects(juce::Rectangle<float>{ 0.0f, kTopBarH, kBaseW, kBaseH - kTopBarH })) {
+        ensureStaticCache(physScale);
+        g.drawImage(staticCache_, 0, 0, static_cast<int>(kBaseW), static_cast<int>(kBaseH),
+                    0, 0, staticCache_.getWidth(), staticCache_.getHeight());
+    }
+
+    if (clip.intersects(Rects::topBar()))
+        paintTopBar(g);
 
     // 1. Live 2x16 green-yellow LM16255 LCD (with genuine HD44780 CGRAM glyphs when live)
-    drawLm16255Lcd(g, Rects::lcdBezel(), Rects::lcdSurround(), Rects::lcdGlass(), snap_.lcdLine0, snap_.lcdLine1,
-                   snap_.hasLcdRaw ? snap_.lcdRaw0 : nullptr,
-                   snap_.hasLcdRaw ? snap_.lcdRaw1 : nullptr,
-                   snap_.hasLcdRaw ? snap_.lcdCgram : nullptr);
+    if (clip.intersects(lcdDirtyRect())) {
+        drawLm16255Lcd(g, Rects::lcdBezel(), Rects::lcdSurround(), Rects::lcdGlass(), snap_.lcdLine0, snap_.lcdLine1,
+                       snap_.hasLcdRaw ? snap_.lcdRaw0 : nullptr,
+                       snap_.hasLcdRaw ? snap_.lcdRaw1 : nullptr,
+                       snap_.hasLcdRaw ? snap_.lcdCgram : nullptr);
+    }
 
     // 2. All 30 beveled tactile switches
     const auto& switches = switchDefs();
     for (int i = 0; i < kNumSwitches; ++i) {
         const auto& sw = switches[static_cast<size_t>(i)];
+        if (!clip.intersects(switchDirtyRect(sw)))
+            continue;
         const bool down = (i == pressedSwitch_) ||
                           (sw.hwSwitch >= 0 && sw.hwSwitch < 32 &&
                            processor_.isPanelSwitchDown[sw.hwSwitch].load(std::memory_order_relaxed));
@@ -999,30 +1338,42 @@ void VirusClassicPanel::paint(juce::Graphics& g) {
 
     // 3. All 32 satin-black fluted knobs
     const auto& knobs = knobDefs();
+    const bool anyLearning = processor_.midiCc().isLearning();
     for (int i = 0; i < kNumKnobs; ++i) {
         const auto& k = knobs[static_cast<size_t>(i)];
-        const bool learning = processor_.midiCc().isLearning(k.paramId);
+        if (!clip.intersects(knobDirtyRect(k)))
+            continue;
+        const bool learning = anyLearning && processor_.midiCc().isLearning(k.paramId);
         drawFlutedKnob(g, k.cx, k.cy, kKnobDiam, knobNormValue(i), i == hoverKnob_, learning || i == dragKnob_);
     }
 
     // 4. All 51 steady yellow matrix LEDs + 2 continuous DSP Timer 1/2 PWM LFO Rate LEDs (= 53 yellow LEDs)
-    for (const auto& led : matrixLedDefs())
-        drawYellowLed(g, led.cx, led.cy, led.radius, hw::isLedLit(snap_.ledBits, led.bitIdx) ? 1.0f : 0.0f);
+    for (const auto& led : matrixLedDefs()) {
+        if (clip.intersects(ledDirtyRect(led.cx, led.cy, led.radius)))
+            drawYellowLed(g, led.cx, led.cy, led.radius, hw::isLedLit(snap_.ledBits, led.bitIdx) ? 1.0f : 0.0f);
+    }
     const auto l1 = lfo1RateLedPos();
+    if (clip.intersects(ledDirtyRect(l1.x, l1.y, 4.3f)))
+        drawYellowLed(g, l1.x, l1.y, 4.3f, effectiveLfoLed(snap_.lfo1LedPwm, reducedMotion_));
     const auto l2 = lfo2RateLedPos();
-    drawYellowLed(g, l1.x, l1.y, 4.3f, reducedMotion_ ? (snap_.lfo1LedPwm > 0.25f ? 0.85f : 0.0f) : snap_.lfo1LedPwm);
-    drawYellowLed(g, l2.x, l2.y, 4.3f, reducedMotion_ ? (snap_.lfo2LedPwm > 0.25f ? 0.85f : 0.0f) : snap_.lfo2LedPwm);
+    if (clip.intersects(ledDirtyRect(l2.x, l2.y, 4.3f)))
+        drawYellowLed(g, l2.x, l2.y, 4.3f, effectiveLfoLed(snap_.lfo2LedPwm, reducedMotion_));
 
     // 5. Left-hand Virus kb Fatar PITCH & MOD ribbed wheels
-    const float pitchNorm = std::clamp(0.5f + 0.5f * snap_.pitchBend, 0.0f, 1.0f);
-    drawRibbedWheel(g, Rects::pitchWheel(), pitchNorm, true, draggingPitch_, "PITCH", fonts_);
-    drawRibbedWheel(g, Rects::modWheel(), snap_.modWheel, false, draggingMod_, "MOD", fonts_);
+    if (clip.intersects(wheelDirtyRect(Rects::pitchWheel()))) {
+        const float pitchNorm = std::clamp(0.5f + 0.5f * snap_.pitchBend, 0.0f, 1.0f);
+        drawRibbedWheel(g, Rects::pitchWheel(), pitchNorm, true, draggingPitch_, "PITCH", fonts_);
+    }
+    if (clip.intersects(wheelDirtyRect(Rects::modWheel())))
+        drawRibbedWheel(g, Rects::modWheel(), snap_.modWheel, false, draggingMod_, "MOD", fonts_);
 
     // 6. Compact 49-key playable Fatar keybed (C2-C6) over crimson felt
-    drawKeybed(g, Rects::keybed(), Rects::keybedFelt(), snap_.heldNotesLo, snap_.heldNotesHi);
+    if (clip.intersects(keybedDirtyRect()))
+        drawKeybed(g, Rects::keybed(), Rects::keybedFelt(), snap_.heldNotesLo, snap_.heldNotesHi);
 
     // 7. Collapsible Deep Edit / Silicon drawer
-    paintDrawer(g);
+    if (drawerMode_ != DrawerMode::None && clip.intersects(juce::Rectangle<float>{ 0.0f, kBaseH, kBaseW, kDrawerH }))
+        paintDrawer(g, physScale, clip);
 }
 
 void VirusClassicPanel::resized() {
@@ -1090,26 +1441,29 @@ int VirusClassicPanel::hitTestSwitch(juce::Point<float> pt) const noexcept {
 float VirusClassicPanel::knobNormValue(int knobIdx) const noexcept {
     if (knobIdx < 0 || knobIdx >= kNumKnobs)
         return 0.0f;
-    const char* id = knobDefs()[static_cast<size_t>(knobIdx)].paramId;
-    const auto* raw = processor_.apvts().getRawParameterValue(id);
-    const auto* param = processor_.apvts().getParameter(id);
+    const size_t idx = static_cast<size_t>(knobIdx);
+    const auto* raw = knobRaw_[idx];
+    const auto* param = knobParam_[idx];
     if (raw == nullptr || param == nullptr)
         return 0.0f;
-    return std::clamp(param->convertTo0to1(processor_.midiCc().valueFor(raw)), 0.0f, 1.0f);
+    return std::clamp(param->convertTo0to1(processor_.midiCc().valueFor(knobCcEntry_[idx], raw)), 0.0f, 1.0f);
 }
 
 void VirusClassicPanel::applyKnobNormValue(int knobIdx, float norm01) {
     if (knobIdx < 0 || knobIdx >= kNumKnobs)
         return;
-    const auto& kd = knobDefs()[static_cast<size_t>(knobIdx)];
-    if (auto* param = processor_.apvts().getParameter(kd.paramId))
-        param->setValueNotifyingHost(std::clamp(norm01, 0.0f, 1.0f));
+    const size_t idx = static_cast<size_t>(knobIdx);
+    const auto& kd = knobDefs()[idx];
+    const float clamped = std::clamp(norm01, 0.0f, 1.0f);
+    if (auto* param = knobParam_[idx])
+        param->setValueNotifyingHost(clamped);
     if (kd.hwPot >= 0 && kd.hwPot < 32 &&
         (kd.hwPot == hw::kPotMasterVolume || kd.hwPot == hw::kPotValue ||
          kd.hwPot == hw::kPotDefinable1 || kd.hwPot == hw::kPotDefinable2)) {
-        processor_.setPanelPotDirect(kd.hwPot, static_cast<uint8_t>(std::lround(std::clamp(norm01, 0.0f, 1.0f) * 255.0f)));
+        processor_.setPanelPotDirect(kd.hwPot, static_cast<uint8_t>(std::lround(clamped * 255.0f)));
     }
-    repaint();
+    lastKnobNorm_[idx] = knobNormValue(knobIdx);
+    repaintRect(knobDirtyRect(kd));
 }
 
 void VirusClassicPanel::updateHover(juce::Point<float> pt) {
@@ -1117,12 +1471,14 @@ void VirusClassicPanel::updateHover(juce::Point<float> pt) {
     const int hs = (hk < 0) ? hitTestSwitch(pt) : -1;
     if (hk == hoverKnob_ && hs == hoverSwitch_)
         return;
+    const int prevKnob = hoverKnob_;
+    const int prevSwitch = hoverSwitch_;
     hoverKnob_ = hk;
     hoverSwitch_ = hs;
     if (hk >= 0) {
         const auto& kd = knobDefs()[static_cast<size_t>(hk)];
         juce::String tip(kd.label);
-        if (const auto* param = processor_.apvts().getParameter(kd.paramId))
+        if (const auto* param = knobParam_[static_cast<size_t>(hk)])
             tip += ": " + param->getCurrentValueAsText();
         const int cc = processor_.midiCc().assignment(kd.paramId);
         if (cc >= 0)
@@ -1135,14 +1491,19 @@ void VirusClassicPanel::updateHover(juce::Point<float> pt) {
     }
     if (hk < 0 && hs < 0)
         setTooltip({});
-    repaint();
+    repaintKnob(prevKnob);
+    repaintKnob(hoverKnob_);
+    repaintSwitch(prevSwitch);
+    repaintSwitch(hoverSwitch_);
 }
 
 void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
     const auto pt = e.position;
     if (meterRect_.contains(pt)) {
         processor_.clearClip();
-        repaint();
+        repaintRect(meterRect_.expanded(2.0f));
+        if (drawerMode_ == DrawerMode::Silicon)
+            repaintRect(siliconCardRect(siliconArea(), 2));
         return;
     }
 
@@ -1159,7 +1520,7 @@ void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
         dragKnob_ = ki;
         dragKnobStartY_ = pt.y;
         dragKnobStartNorm_ = knobNormValue(ki);
-        repaint();
+        repaintKnob(ki);
         return;
     }
 
@@ -1170,7 +1531,7 @@ void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
     if (si >= 0) {
         pressedSwitch_ = si;
         processor_.setPanelSwitch(switchDefs()[static_cast<size_t>(si)].hwSwitch, true);
-        repaint();
+        repaintSwitch(si);
         return;
     }
 
@@ -1178,7 +1539,7 @@ void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
         draggingPitch_ = true;
         wheelDragStartY_ = pt.y;
         wheelDragStartVal_ = snap_.pitchBend;
-        repaint();
+        repaintRect(wheelDirtyRect(Rects::pitchWheel()));
         return;
     }
 
@@ -1186,7 +1547,7 @@ void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
         draggingMod_ = true;
         wheelDragStartY_ = pt.y;
         wheelDragStartVal_ = snap_.modWheel;
-        repaint();
+        repaintRect(wheelDirtyRect(Rects::modWheel()));
         return;
     }
 
@@ -1197,7 +1558,7 @@ void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
         const int vel = static_cast<int>(std::lround(44.0f + yFrac * 83.0f));
         mouseKeyNote_ = note;
         processor_.sendUiNoteOn(note, vel, 0);
-        repaint();
+        repaintRect(keybedDirtyRect());
     }
 }
 
@@ -1216,7 +1577,7 @@ void VirusClassicPanel::mouseDrag(const juce::MouseEvent& e) {
         const float next = std::clamp(wheelDragStartVal_ + (wheelDragStartY_ - pt.y) * sens, -1.0f, 1.0f);
         snap_.pitchBend = next;
         processor_.sendUiPitchWheel(next, 0);
-        repaint();
+        repaintRect(wheelDirtyRect(Rects::pitchWheel()));
         return;
     }
     if (draggingMod_) {
@@ -1224,7 +1585,7 @@ void VirusClassicPanel::mouseDrag(const juce::MouseEvent& e) {
         const float next = std::clamp(wheelDragStartVal_ + (wheelDragStartY_ - pt.y) * sens, 0.0f, 1.0f);
         snap_.modWheel = next;
         processor_.sendUiModWheel(next, 0);
-        repaint();
+        repaintRect(wheelDirtyRect(Rects::modWheel()));
         return;
     }
     if (mouseKeyNote_ >= 0) {
@@ -1236,7 +1597,7 @@ void VirusClassicPanel::mouseDrag(const juce::MouseEvent& e) {
                 const float yFrac = std::clamp((pt.y - Rects::keybed().getY()) / Rects::keybed().getHeight(), 0.0f, 1.0f);
                 processor_.sendUiNoteOn(note, static_cast<int>(std::lround(44.0f + yFrac * 83.0f)), 0);
             }
-            repaint();
+            repaintRect(keybedDirtyRect());
             return;
         }
         const float at = std::clamp((pt.y - Rects::keybed().getY()) / Rects::keybed().getHeight(), 0.0f, 1.0f);
@@ -1246,34 +1607,36 @@ void VirusClassicPanel::mouseDrag(const juce::MouseEvent& e) {
 
 void VirusClassicPanel::mouseUp(const juce::MouseEvent&) {
     if (dragKnob_ >= 0) {
+        const int prevKnob = dragKnob_;
         if (knobGestureOpen_) {
-            if (auto* p = processor_.apvts().getParameter(knobDefs()[static_cast<size_t>(dragKnob_)].paramId))
+            if (auto* p = processor_.apvts().getParameter(knobDefs()[static_cast<size_t>(prevKnob)].paramId))
                 p->endChangeGesture();
-            processor_.pushUndoSnapshot(knobDefs()[static_cast<size_t>(dragKnob_)].paramId);
+            processor_.pushUndoSnapshot(knobDefs()[static_cast<size_t>(prevKnob)].paramId);
         }
         knobGestureOpen_ = false;
         dragKnob_ = -1;
-        repaint();
+        repaintKnob(prevKnob);
     }
     if (pressedSwitch_ >= 0) {
-        processor_.setPanelSwitch(switchDefs()[static_cast<size_t>(pressedSwitch_)].hwSwitch, false);
+        const int prevSwitch = pressedSwitch_;
+        processor_.setPanelSwitch(switchDefs()[static_cast<size_t>(prevSwitch)].hwSwitch, false);
         pressedSwitch_ = -1;
-        repaint();
+        repaintSwitch(prevSwitch);
     }
     if (draggingPitch_) {
         draggingPitch_ = false;
         snap_.pitchBend = 0.0f;
         processor_.sendUiPitchWheel(0.0f, 0);
-        repaint();
+        repaintRect(wheelDirtyRect(Rects::pitchWheel()));
     }
     if (draggingMod_) {
         draggingMod_ = false;
-        repaint();
+        repaintRect(wheelDirtyRect(Rects::modWheel()));
     }
     if (mouseKeyNote_ >= 0) {
         processor_.sendUiNoteOff(mouseKeyNote_, 0);
         mouseKeyNote_ = -1;
-        repaint();
+        repaintRect(keybedDirtyRect());
     }
 }
 
@@ -1294,13 +1657,13 @@ void VirusClassicPanel::mouseDoubleClick(const juce::MouseEvent& e) {
     if (Rects::pitchWheel().expanded(6.0f).contains(pt)) {
         snap_.pitchBend = 0.0f;
         processor_.sendUiPitchWheel(0.0f, 0);
-        repaint();
+        repaintRect(wheelDirtyRect(Rects::pitchWheel()));
         return;
     }
     if (Rects::modWheel().expanded(6.0f).contains(pt)) {
         snap_.modWheel = 0.0f;
         processor_.sendUiModWheel(0.0f, 0);
-        repaint();
+        repaintRect(wheelDirtyRect(Rects::modWheel()));
     }
 }
 
@@ -1310,10 +1673,13 @@ void VirusClassicPanel::mouseMove(const juce::MouseEvent& e) {
 
 void VirusClassicPanel::mouseExit(const juce::MouseEvent&) {
     if (hoverKnob_ >= 0 || hoverSwitch_ >= 0) {
+        const int prevKnob = hoverKnob_;
+        const int prevSwitch = hoverSwitch_;
         hoverKnob_ = -1;
         hoverSwitch_ = -1;
         setTooltip({});
-        repaint();
+        repaintKnob(prevKnob);
+        repaintSwitch(prevSwitch);
     }
 }
 
@@ -1328,7 +1694,7 @@ void VirusClassicPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::Mo
         const float step = (wheel.deltaY > 0.0f ? 1.0f : -1.0f) * (e.mods.isShiftDown() ? 0.01f : 0.05f);
         snap_.modWheel = std::clamp(snap_.modWheel + step, 0.0f, 1.0f);
         processor_.sendUiModWheel(snap_.modWheel, 0);
-        repaint();
+        repaintRect(wheelDirtyRect(Rects::modWheel()));
         return;
     }
     const int ki = hitTestKnob(pt);
@@ -1494,6 +1860,56 @@ std::vector<juce::String> VirusClassicPanel::verifyLayoutInvariants() const {
         for (size_t j = i + 1; j < std::size(topBtns); ++j) {
             if (topBtns[j] != nullptr && bi.intersects(topBtns[j]->getBounds()))
                 errs.emplace_back("Top bar control overlap: " + juce::String(static_cast<int>(i)) + " vs " + juce::String(static_cast<int>(j)));
+        }
+    }
+
+    if (drawerMode_ == DrawerMode::DeepEdit) {
+        const juce::Rectangle<float> drawerInner(38.0f, kBaseH, 1764.0f, kDrawerH);
+        const auto drawerInt = drawerInner.toNearestInt();
+        const juce::Component* drawerBtns[] = {
+            &deepTabBtns_[0], &deepTabBtns_[1], &deepTabBtns_[2],
+            &deepTabBtns_[3], &deepTabBtns_[4], &deepTabBtns_[5],
+            &initBtn_, &randomBtn_
+        };
+        for (size_t i = 0; i < std::size(drawerBtns); ++i) {
+            const auto bi = drawerBtns[i]->getBounds();
+            if (bi.isEmpty())
+                continue;
+            if (!drawerInt.contains(bi))
+                errs.emplace_back("Deep drawer button OOB idx=" + juce::String(static_cast<int>(i)));
+            for (size_t j = i + 1; j < std::size(drawerBtns); ++j) {
+                if (bi.intersects(drawerBtns[j]->getBounds()))
+                    errs.emplace_back("Deep drawer button overlap: " + juce::String(static_cast<int>(i)));
+            }
+        }
+        for (size_t c = 0; c < deepCards_.size(); ++c) {
+            const auto& card = deepCards_[c];
+            if (!drawerInner.expanded(1.0f).contains(card.bounds))
+                errs.emplace_back("Deep card OOB: " + card.title);
+            for (size_t c2 = c + 1; c2 < deepCards_.size(); ++c2) {
+                if (card.bounds.intersects(deepCards_[c2].bounds))
+                    errs.emplace_back("Deep card overlap: " + card.title + " vs " + deepCards_[c2].title);
+            }
+            const auto cardInt = card.bounds.expanded(1.0f).getSmallestIntegerContainer();
+            for (size_t i = 0; i < card.widgets.size(); ++i) {
+                if (card.widgets[i] == nullptr)
+                    continue;
+                const auto wi = card.widgets[i]->getBounds();
+                if (!cardInt.contains(wi))
+                    errs.emplace_back("Deep widget OOB in " + card.title + " idx=" + juce::String(static_cast<int>(i)));
+                for (size_t j = i + 1; j < card.widgets.size(); ++j) {
+                    if (card.widgets[j] != nullptr && wi.intersects(card.widgets[j]->getBounds()))
+                        errs.emplace_back("Deep widget overlap in " + card.title);
+                }
+            }
+            for (size_t i = 0; i < card.captionRects.size(); ++i) {
+                if (!card.bounds.expanded(1.0f).contains(card.captionRects[i]))
+                    errs.emplace_back("Deep caption OOB in " + card.title + " idx=" + juce::String(static_cast<int>(i)));
+                for (size_t j = 0; j < card.widgets.size(); ++j) {
+                    if (card.widgets[j] != nullptr && card.captionRects[i].intersects(card.widgets[j]->getBounds().toFloat()))
+                        errs.emplace_back("Deep caption overlaps widget in " + card.title);
+                }
+            }
         }
     }
     return errs;

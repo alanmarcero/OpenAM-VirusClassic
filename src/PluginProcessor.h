@@ -12,7 +12,9 @@
 #include "suite/AbSlots.h"
 #include "suite/ExtendedSettings.h"
 #include "suite/LastSessionState.h"
+#include "suite/LockFreeQueue.h"
 #include "suite/MidiCcMapping.h"
+#include "suite/MidiOutFramer.h"
 #include "suite/ParameterUndo.h"
 #include "suite/PatchBankManager.h"
 #include "suite/SafetyLimiter.h"
@@ -20,10 +22,14 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <vector>
 
-class OpenAMVirusClassicProcessor final : public juce::AudioProcessor {
+class OpenAMVirusClassicProcessor final : public juce::AudioProcessor,
+                                          private juce::AsyncUpdater {
 public:
     static constexpr int kScopeSize = 256;
     static constexpr int kDefaultEditorW = 1440;
@@ -90,7 +96,7 @@ public:
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
 
-    // Lock-free UI -> audio-thread commands
+    // Thread-safe UI/host -> audio-thread commands (audio thread is wait-free sole consumer)
     void sendUiNoteOn(int midiNote, int velocity, int channel = 0);
     void sendUiNoteOff(int midiNote, int channel = 0);
     void sendUiPitchWheel(float normMinus1To1, int channel = 0);
@@ -100,12 +106,13 @@ public:
     void setPanelPotDirect(int potId, uint8_t raw0to255);
     void selectBankAndProgram(int bank0to8, int prog0to127, bool preserveLocked = true);
     void stepProgram(int delta);
+    void mutatePatch(float amount01);
     void triggerRandomSound();
     void triggerInitSound();
     void uiPanic();
     void clearClip();
 
-    // ROM & SysEx I/O (runs boot outside audio lock, swaps atomically)
+    // ROM & SysEx I/O (runs boot outside audio lock, swaps board pointer atomically)
     bool loadRomFromFile(const juce::File& file, juce::String* statusOut = nullptr);
     bool loadRomFromMidPair(const juce::File& firstMid, const juce::File& secondMid, juce::String* statusOut = nullptr);
     bool restoreBundledRom(juce::String* statusOut = nullptr);
@@ -123,7 +130,7 @@ public:
     juce::String getCurrentPatchLabel() const;
     juce::AudioProcessorValueTreeState& apvts() noexcept { return apvts_; }
     MidiCcMapping& midiCc() noexcept { return midiCc_; }
-    const suite::ExtendedSettings& getExtendedSettings() const noexcept { return extSettings_; }
+    suite::ExtendedSettings getExtendedSettings() const;
     void applyExtendedSettings(const suite::ExtendedSettings& next);
     suite::MtsEspClient& mtsClient() noexcept { return mtsEsp_; }
     suite::PatchBankManager& patchManager() noexcept { return patchManager_; }
@@ -131,6 +138,13 @@ public:
     void rebuildPatchManagerBanks();
     bool loadPatchRecord(const suite::PatchRecord& rec);
     bool saveCurrentPatchToUser(const juce::String& name, const juce::String& category);
+    bool saveCurrentPatchToUserBank(const juce::String& name, const juce::String& category, const juce::String& bankId);
+    bool createUserPatchBank(const juce::String& name);
+    bool renameUserPatchBank(const juce::String& bankId, const juce::String& newName);
+    bool duplicateUserPatchBank(const juce::String& bankId);
+    bool deleteUserPatchBank(const juce::String& bankId);
+    juce::File getUserBanksRoot() const;
+    void setUserBanksRoot(const juce::File& dir);
     bool revertCurrentPatch();
     bool performUndo();
     bool performRedo();
@@ -142,11 +156,15 @@ public:
     int abActiveSlot() const noexcept { return abSlots_.activeSlot(); }
     void setStatusToast(const juce::String& msg);
     juce::String getStatusToast() const;
+    uint64_t getStatusToastSeq() const noexcept { return statusToastSeq_.load(std::memory_order_acquire); }
+    uint64_t getPatchLabelSeq() const noexcept { return patchLabelSeq_.load(std::memory_order_acquire); }
 
     // Deterministic telemetry snapshot override for headless UI renders (not used in normal audio)
     void setSnapshotFrozen(bool frozen) noexcept { snapshotFrozen_.store(frozen, std::memory_order_relaxed); }
     void forceRenderBoardMs(int ms);
     void forceSyncTelemetryNow();
+    bool hasPendingLockReassertForTest() const noexcept;
+    void captureCurrentEditBufferForTest(uint8_t out256[256]) const;
 
     int savedEditorWidth() const noexcept { return savedEditorW_.load(std::memory_order_relaxed); }
     int savedEditorHeight() const noexcept { return savedEditorH_.load(std::memory_order_relaxed); }
@@ -176,6 +194,7 @@ private:
             SwitchSet,
             SelectBankProg,
             ParamChange,
+            SendPendingSysex,
             Panic,
             ResetControllers
         } type = Type::Panic;
@@ -185,27 +204,70 @@ private:
         int16_t i16 = 0;
     };
 
-    static constexpr int kCmdRingCapacity = 2048;
-    static constexpr int kChunkSize = 512;
+    class ScopedParamSync final {
+    public:
+        ScopedParamSync(OpenAMVirusClassicProcessor& owner, uint8_t mode);
+        ~ScopedParamSync();
+        ScopedParamSync(const ScopedParamSync&) = delete;
+        ScopedParamSync& operator=(const ScopedParamSync&) = delete;
 
+    private:
+        OpenAMVirusClassicProcessor& owner_;
+    };
+
+    static constexpr int kCmdRingCapacity = 2048;
+    static constexpr size_t kSysexRingCapacity = 16;
+    static constexpr int kChunkSize = 512;
+    static constexpr int kNumHwBanks = 9;
+    static constexpr size_t kBankBytes = 128u * 256u;
+    static constexpr uint8_t kSyncModeAdopt = 0u;
+    static constexpr uint8_t kSyncModeFlush = 1u;
+    static constexpr int kUnsetLastSent = -9999;
+    static constexpr int kKeepLastSent = -9998;
+
+    void handleAsyncUpdate() override;
+    void wireMidiOutCallback(virusclassic::VirusClassicBoard& target);
     bool enqueueCmd(const UiCmd& cmd) noexcept;
+    bool enqueueSysex267(const uint8_t frame[267], bool ensureSingleMode) noexcept;
+    void sendSingleModeIfMultiLocked() noexcept;
+    void sendBankAndProgramToBoardLocked(int bank, int prog, bool reassertLocks) noexcept;
     void drainCmdRingOnAudioThread() noexcept;
+    void applyPendingHostProgramLocked() noexcept;
     void syncChangedParamsToBoard() noexcept;
     void sendParamToBoard(const virusclassic::ParamSpec& spec, int value, uint8_t activePart) noexcept;
-    void handleIncomingMidiOnAudioThread(const juce::MidiBuffer& midi) noexcept;
+    void handleIncomingMidiOnAudioThread(const juce::MidiBuffer& midi, const suite::RtSettings& rt) noexcept;
     void trackHeldNote(int channel, int note, bool isOn) noexcept;
     void releaseTrackedNotesLocked(int channelOrNeg1) noexcept;
-    void publishTelemetryOnAudioThread(uint64_t dAct, uint64_t dIdl, float hostCpuPct, int numSamples) noexcept;
+    void publishTelemetryLocked(uint64_t dAct, uint64_t dIdl, float hostCpuPct, bool updateLoad) noexcept;
     void applyEditBufferToApvts(const uint8_t data256[256], bool preserveLocked);
+    void syncGlobalOutputSelectToApvts(const virusclassic::VirusClassicBoard& src);
     void captureCurrentEditBuffer(uint8_t out256[256]) const;
+    void applyBankAndProgramUiState(int bank, int prog, bool preserveLocked, bool sendToBoard);
     juce::MemoryBlock capturePatchOnlyState();
     void restorePatchOnlyState(const juce::MemoryBlock& data, bool preserveLocked);
-    void reassertLockedParams();
-    bool installBootedBoard(virusclassic::VirusClassicBoard&& fresh, const juce::String& label, bool bundled);
+    bool applyExtendedSettingsInternal(const suite::ExtendedSettings& next);
+    std::array<uint8_t, 256> captureEditBufferSnapshot(int bank) const;
+    void restoreEditBufferAndLabel(int bank, int prog, const juce::String& ebB64, const juce::String& userName);
+    bool loadRomFromFileInternal(const juce::File& file, juce::String* statusOut, bool rebuildBanks);
+    bool installBootedBoard(std::unique_ptr<virusclassic::VirusClassicBoard> fresh,
+                            const juce::String& label, bool bundled, bool rebuildBanks);
+    void snapshotAllBanksFromBoard(const virusclassic::VirusClassicBoard& src);
+    void storeRamBanksToCache(const uint8_t* bank8Ptr, const uint8_t* bank0Ptr, const uint8_t* bank1Ptr);
+    void refreshRamBanksFromBoard();
+    void updateCachedRamPreset(int bank0or1or8, int prog0to127, const uint8_t data256[256]);
+    bool readCachedPresetBytes(int bank0to8, int prog0to127, uint8_t out256[256]) const;
+    juce::String lookupProgramName(int bank0to8, int prog0to127) const;
+    void rebuildPatchManagerBanksInternal(bool refreshRam);
+    void clearUserPatchLabel() noexcept;
+    void setUserPatchLabel(const juce::String& name);
+    int readCurrentDelayRevMode(int fallback) const noexcept;
+    void overlayApvtsOntoEditBuffer(std::array<uint8_t, 256>& out256) const;
 
     juce::AudioProcessorValueTreeState apvts_;
     MidiCcMapping midiCc_;
     suite::ExtendedSettings extSettings_;
+    mutable std::mutex settingsPublishMutex_;
+    mutable suite::TripleBuffer<suite::RtSettings> rtSettings_;
     suite::MtsEspClient mtsEsp_;
     suite::PatchBankManager patchManager_{ "OpenAM-VirusClassic" };
     suite::SafetyLimiter limiter_;
@@ -214,17 +276,44 @@ private:
 
     std::vector<const virusclassic::ParamSpec*> paramSpecList_;
     std::vector<std::atomic<float>*> paramRawList_;
-    std::vector<int> lastSentParamVal_;
-    std::vector<std::array<uint8_t, 256>> userPatches_;
-    std::vector<juce::String> userPatchNames_;
-    std::vector<juce::String> userPatchCats_;
+    std::vector<const MidiCcMapping::Entry*> paramCcEntryList_;
+    int delayRevModeIdx_ = -1;
+    int outputSelectIdx_ = -1;
 
+    // Owned exclusively by the boardLock_-protected audio thread after construction.
+    std::vector<int> lastSentParamVal_;
+    std::vector<int> adoptScratch_;
+    size_t reassertCursor_ = 0;
+
+    // Lock-free seqlock synchronization between message-thread APVTS updates and audio-thread sync.
+    std::recursive_mutex paramSyncMutex_;
+    int paramSyncDepth_ = 0;
+    uint8_t paramSyncPendingMode_ = kSyncModeAdopt;
+    std::atomic<uint32_t> paramSyncSeq_{ 0 }; // odd = message thread mutating APVTS
+    std::atomic<uint8_t> paramSyncMode_{ kSyncModeAdopt };
+    std::atomic<uint32_t> lastConsumedSyncSeq_{ 0 };
+    uint32_t lastObservedSyncSeq_ = 0;
+    std::unique_ptr<std::atomic<int>[]> syncSnapshotVals_;
+
+    juce::File userBanksRoot_;
+    bool ownsTempUserBanksRoot_ = false;
+
+    mutable std::mutex bankCacheMutex_;
+    std::vector<uint8_t> bankCache_;
+    std::array<bool, kNumHwBanks> bankCacheValid_{};
+
+    // Multi-producer guarded command FIFO + paired 267-byte SysEx ring (audio thread is sole wait-free consumer).
+    juce::SpinLock cmdProdLock_;
     juce::AbstractFifo cmdFifo_{ kCmdRingCapacity };
     std::array<UiCmd, kCmdRingCapacity> cmdRing_{};
+    suite::SpscRing<std::array<uint8_t, 267>, kSysexRingCapacity> sysexRing_;
+    std::atomic<int> pendingAudioHostProgram_{ -1 };
+    std::atomic<int> pendingUiHostProgram_{ -1 };
 
     mutable juce::SpinLock boardLock_;
-    virusclassic::VirusClassicBoard board_;
+    std::unique_ptr<virusclassic::VirusClassicBoard> board_;
     double sampleRate_ = 48000.0;
+    std::atomic<double> atomicSampleRate_{ 48000.0 };
     std::array<float, kChunkSize> monoScratchR_{};
     std::array<float, kChunkSize> out2ScratchL_{};
     std::array<float, kChunkSize> out2ScratchR_{};
@@ -238,28 +327,47 @@ private:
     float dcY_[6]{};
     std::array<uint64_t, 16> activeNotesChLo_{};
     std::array<uint64_t, 16> activeNotesChHi_{};
-    uint64_t prevDspInsns_ = 0;
-    uint64_t prevDspIdle_ = 0;
     int telemetryDecim_ = 0;
+    float smoothedDspLoadPct_ = 0.0f;
+    float smoothedHostCpuPct_ = 0.0f;
+    float smoothedPeaks_[6]{};
+    std::atomic<float> outPeakNow_[6]{};
     bool paramsInitialized_ = false;
     bool pendingReassertLocks_ = false;
+    bool boardInMultiMode_ = false;
+    bool lastTurboMidi_ = true;
 
-    mutable juce::SpinLock telLock_;
-    UiSnapshot publishedSnap_;
+    suite::MidiOutFramer<8192> midiOutFramer_;
+    juce::MidiBuffer midiOut_;
+    size_t midiOutBytesUsed_ = 0;
+    bool captureMidiOut_ = false;
+    bool midiOutWasEnabled_ = true;
+    int midiOutSamplePos_ = 0;
+
+    mutable std::mutex snapReadMutex_;
+    mutable suite::TripleBuffer<UiSnapshot> snapBuf_;
     std::array<float, kScopeSize> scopeRing_{};
     int scopeWritePos_ = 0;
+
+    // Non-RT string metadata lock (never acquired on the audio thread).
+    mutable juce::SpinLock telLock_;
     juce::String romSourceLabel_{ "Bundled OS 4.90 Build 061" };
     juce::String romSummary_{ "Bundled Access Virus Classic OS 4.90 Build 061 (CRC32 a202e443)" };
     juce::String customRomPath_;
     juce::String statusToast_;
+    juce::String activeUserPatchName_;
+    std::atomic<uint64_t> statusToastSeq_{ 0 };
+    std::atomic<uint64_t> patchLabelSeq_{ 0 };
+    std::atomic<bool> usingUserPatchLabel_{ false };
 
     std::atomic<int> currentBank_{ 0 };
     std::atomic<int> currentProgram_{ 0 };
     std::atomic<bool> usingBundledRom_{ true };
     std::atomic<bool> snapshotFrozen_{ false };
-    std::atomic<bool> inProgramSync_{ false };
     std::atomic<int> savedEditorW_{ kDefaultEditorW };
     std::atomic<int> savedEditorH_{ kDefaultEditorH };
+
+    mutable juce::SpinLock editBufLock_;
     std::array<uint8_t, 256> savedEditBuffer_{};
 
     // Declared LAST per LastSessionState lifetime contract (destroyed first via shutdown()).

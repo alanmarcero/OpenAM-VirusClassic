@@ -2,6 +2,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_data_structures/juce_data_structures.h>
 #include <atomic>
 #include <cstdint>
 #include <vector>
@@ -62,13 +63,12 @@ public:
     // banks/presets, and default state are initialized.
     void initialize()
     {
-        if (initialized_)
+        if (initialized_ || shutDown_)
             return;
         initialized_ = true;
         attachListeners();
         restoreIfAvailable();
-        dirty_.store(false, std::memory_order_release);
-        lastObservedGen_ = changeGeneration_.load(std::memory_order_acquire);
+        syncSavedGeneration();
         startAutosaveTimerIfNeeded();
     }
 
@@ -95,8 +95,7 @@ public:
             return;
         if (suppressDepth_.load(std::memory_order_acquire) > 0)
             return;
-        changeGeneration_.fetch_add(1, std::memory_order_relaxed);
-        dirty_.store(true, std::memory_order_release);
+        changeGeneration_.fetch_add(1, std::memory_order_acq_rel);
     }
 
     // Check at the top of AudioProcessor::setStateInformation().
@@ -136,7 +135,10 @@ public:
         if (!enabled_.load(std::memory_order_relaxed))
             return false;
 
+        static constexpr juce::int64 kMaxStateBytes = 64LL * 1024LL * 1024LL;
         const auto file = storageFile();
+        if (file == juce::File())
+            return false;
         juce::MemoryBlock data;
         int64_t modTimeMs = 0;
         {
@@ -145,36 +147,37 @@ public:
                 return false;
             if (!file.existsAsFile())
                 return false;
-            if (!file.loadFileAsData(data) || data.getSize() == 0)
+            const auto sz = file.getSize();
+            if (sz <= 0 || sz > kMaxStateBytes)
+                return false;
+            if (!file.loadFileAsData(data) || data.getSize() == 0 || static_cast<juce::int64>(data.getSize()) > kMaxStateBytes)
                 return false;
             modTimeMs = file.getLastModificationTime().toMilliseconds();
         }
 
         const ScopedSuppression guard(*this);
-        inStartupRestore_ = true;
-        processor_.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
-        inStartupRestore_ = false;
+        {
+            const juce::ScopedValueSetter<bool> restoreGuard(inStartupRestore_, true);
+            processor_.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+        }
 
         restoredFromDisk_ = true;
         restoredFileTimeMs_ = modTimeMs;
         standaloneInitReloadPending_ = (processor_.wrapperType == juce::AudioProcessor::wrapperType_Standalone);
-        dirty_.store(false, std::memory_order_release);
-        lastObservedGen_ = changeGeneration_.load(std::memory_order_acquire);
+        syncSavedGeneration();
         return true;
     }
 
     void flushIfDirty()
     {
-        if (!enabled_.load(std::memory_order_relaxed))
-            return;
-        if (!dirty_.load(std::memory_order_acquire))
+        if (!enabled_.load(std::memory_order_relaxed) || !isDirty())
             return;
         saveNow();
     }
 
     void saveNow()
     {
-        if (!enabled_.load(std::memory_order_relaxed))
+        if (!enabled_.load(std::memory_order_relaxed) || inStartupRestore_)
             return;
         const uint64_t genBefore = changeGeneration_.load(std::memory_order_acquire);
         juce::MemoryBlock data;
@@ -183,21 +186,22 @@ public:
             return;
 
         const auto file = storageFile();
-        file.getParentDirectory().createDirectory();
+        if (file == juce::File())
+            return;
+        const auto parent = file.getParentDirectory();
+        if (!parent.isDirectory() && !parent.createDirectory().wasOk())
+            return;
 
         bool written = false;
         {
             juce::InterProcessLock ipcLock(lockNameFor(file));
-            if (ipcLock.enter(250)) {
-                juce::TemporaryFile tmp(file);
-                if (tmp.getFile().replaceWithData(data.getData(), data.getSize()))
-                    written = tmp.overwriteTargetFileWithTemporary();
-            }
+            if (ipcLock.enter(250))
+                written = writeFileAtomic(file, data.getData(), data.getSize());
         }
 
         pendingTicks_ = 0;
-        if (written && changeGeneration_.load(std::memory_order_acquire) == genBefore)
-            dirty_.store(false, std::memory_order_release);
+        if (written)
+            savedGeneration_.store(genBefore, std::memory_order_release);
     }
 
     juce::File storageFile() const
@@ -225,11 +229,14 @@ public:
             attachListeners();
         }
         restoreIfAvailable();
-        dirty_.store(false, std::memory_order_release);
-        lastObservedGen_ = changeGeneration_.load(std::memory_order_acquire);
+        syncSavedGeneration();
     }
 
-    bool isDirty() const noexcept { return dirty_.load(std::memory_order_acquire); }
+    bool isDirty() const noexcept
+    {
+        return changeGeneration_.load(std::memory_order_acquire)
+            != savedGeneration_.load(std::memory_order_acquire);
+    }
 
     static bool isPluginHelperProcessName(const juce::String &exeLower)
     {
@@ -238,6 +245,7 @@ public:
             || exeLower == "auval"
             || exeLower == "auvaltool"
             || exeLower.contains("pluginval")
+            || exeLower.contains("clap-validator")
             || exeLower.contains("vst3plugintesthost")
             || exeLower.contains("openamvirusclassicshot")
             || exeLower.startsWith("test_virusclassic_");
@@ -251,6 +259,25 @@ public:
         return isPluginHelperProcessName(exe);
     }
 
+    static bool writeFileAtomic(const juce::File &file, const void *data, size_t numBytes)
+    {
+        if (file == juce::File() || data == nullptr || numBytes == 0u)
+            return false;
+        const auto parent = file.getParentDirectory();
+        if (!parent.isDirectory() && !parent.createDirectory().wasOk())
+            return false;
+        juce::TemporaryFile tmp(file);
+        {
+            juce::FileOutputStream out(tmp.getFile());
+            if (!out.openedOk() || !out.write(data, numBytes))
+                return false;
+            out.flush();
+            if (out.getStatus().failed())
+                return false;
+        }
+        return tmp.overwriteTargetFileWithTemporary();
+    }
+
 private:
 
     static juce::String lockNameFor(const juce::File &file)
@@ -259,11 +286,25 @@ private:
         return "OpenAMSuite_Session_" + juce::String::toHexString(static_cast<juce::int64>(h));
     }
 
+    void syncSavedGeneration() noexcept
+    {
+        const uint64_t gen = changeGeneration_.load(std::memory_order_acquire);
+        savedGeneration_.store(gen, std::memory_order_release);
+        lastObservedGen_ = gen;
+    }
+
     juce::File standaloneSettingsFile() const
     {
-        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-            .getChildFile(pluginFolderName_)
-            .getChildFile(pluginFolderName_ + ".settings");
+        juce::PropertiesFile::Options options;
+        options.applicationName = pluginFolderName_;
+        options.filenameSuffix = ".settings";
+        options.osxLibrarySubFolder = "Application Support";
+#if JUCE_LINUX || JUCE_BSD
+        options.folderName = "~/.config";
+#else
+        options.folderName = "";
+#endif
+        return options.getDefaultFile();
     }
 
     void attachListeners()
@@ -317,7 +358,7 @@ private:
     {
         if (!enabled_.load(std::memory_order_relaxed))
             return;
-        if (!dirty_.load(std::memory_order_acquire)) {
+        if (!isDirty()) {
             pendingTicks_ = 0;
             return;
         }
@@ -336,9 +377,9 @@ private:
     std::vector<juce::AudioProcessorParameter *> attachedParams_;
 
     std::atomic<bool> enabled_{false};
-    std::atomic<bool> dirty_{false};
     std::atomic<int> suppressDepth_{0};
     std::atomic<uint64_t> changeGeneration_{0};
+    std::atomic<uint64_t> savedGeneration_{0};
 
     uint64_t lastObservedGen_ = 0;
     int pendingTicks_ = 0;

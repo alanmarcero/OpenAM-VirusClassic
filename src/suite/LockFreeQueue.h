@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace suite
 {
@@ -20,7 +21,7 @@ class SpscRing final
 public:
     static constexpr size_t kMask = Capacity - 1;
 
-    bool push(const T &item) noexcept
+    bool push(const T &item) noexcept(std::is_nothrow_copy_assignable_v<T>)
     {
         const size_t head = head_.load(std::memory_order_relaxed);
         const size_t next = (head + 1) & kMask;
@@ -31,7 +32,7 @@ public:
         return true;
     }
 
-    bool pop(T &out) noexcept
+    bool pop(T &out) noexcept(std::is_nothrow_copy_assignable_v<T>)
     {
         const size_t tail = tail_.load(std::memory_order_relaxed);
         if (tail == head_.load(std::memory_order_acquire))
@@ -41,6 +42,7 @@ public:
         return true;
     }
 
+    // Consumer thread only (or when producer and consumer are quiesced).
     void clear() noexcept
     {
         tail_.store(head_.load(std::memory_order_acquire), std::memory_order_release);
@@ -89,7 +91,7 @@ public:
         writeIdx_ = static_cast<uint8_t>(prev & kIdxMask);
     }
 
-    void publish(const T &value) noexcept
+    void publish(const T &value) noexcept(std::is_nothrow_copy_assignable_v<T>)
     {
         buffers_[writeIdx_] = value;
         publish();
@@ -107,7 +109,7 @@ public:
     }
 
     // Consumer helper: copies latest snapshot by value.
-    T copyLatest() noexcept
+    T copyLatest() noexcept(std::is_nothrow_copy_constructible_v<T>)
     {
         return read();
     }
@@ -117,8 +119,8 @@ private:
     static constexpr uint8_t kDirtyBit = 0x04;
 
     std::array<T, 3> buffers_{};
-    uint8_t writeIdx_ = 0;
-    uint8_t readIdx_ = 2;
+    alignas(64) uint8_t writeIdx_ = 0;
+    alignas(64) uint8_t readIdx_ = 2;
     alignas(64) std::atomic<uint8_t> ready_{1};
 };
 

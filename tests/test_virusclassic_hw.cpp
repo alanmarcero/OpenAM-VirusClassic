@@ -5,6 +5,7 @@
 #include "hw/VirusClassicRomLoader.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -125,13 +126,13 @@ void testSiliconPrimitives() {
     {
         virusclassic::Dsp56362Virus d;
         d.hdi08.booting = false;
-        d.a = -1LL << 48; // A2 = 0xFF
+        d.a = static_cast<int64_t>(~0ULL << 48); // A2 = 0xFF
         d.writeP(0, 0x200000u | (0x0Au << 13) | (0x04u << 8)); // MOVE A2, X0
         d.pc = 0;
         d.runInstructions(1);
         check(d.x0 == 0xFFFFFFu, "DSP56362 REG_A2 sign-extends 8-bit extension to 24 bits");
 
-        d.a = -1LL << 48;
+        d.a = static_cast<int64_t>(~0ULL << 48);
         d.writeX(0x10, 0x123456u);
         d.writeY(0x10, 0x789ABCu);
         d.writeP(1, 0x409000u); // MOVE L:$10, A10
@@ -196,7 +197,7 @@ void testSiliconPrimitives() {
         // EXTRACT sign-extends beyond bit 55 when offset + width > 56
         d.writeP(0x134, 0x0C1801u); // EXTRACT #CO, A, B
         d.writeP(0x135, (42u << 12) | 52u);
-        d.a = (static_cast<int64_t>(0xFFD3462A3BFAC261ULL) << 8) >> 8;
+        d.a = static_cast<int64_t>(0xFFD3462A3BFAC261ULL << 8) >> 8;
         d.b = 0; d.sr = 0x0300u; d.pc = 0x134; d.step();
         check(d.b == -3LL, "DSP56362 EXTRACT sign-extends across bit 55 when offset+width > 56");
 
@@ -244,6 +245,50 @@ void testSiliconPrimitives() {
         empty.renderHostBlock(z, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 4);
         check(z[0] == 0.0f && z[1] == 0.0f && z[2] == 0.0f && z[3] == 0.0f,
               "VirusClassicBoard::renderHostBlock zero-fills without ROM and guards non-positive counts");
+
+        // Regression: timerHalfTick 64-bit wrap across 0xFFFFFFFF does not stall or lose ticks.
+        d.reset(); d.hdi08.booting = false;
+        d.timers[0].tcsr = 0x01u;
+        d.timers[0].tcr = 100u;
+        d.timerHalfTick = 0xFFFFFFFFULL;
+        d.halted = true;
+        d.runInstructions(10);
+        check(d.timerHalfTick == 0x100000009ULL && d.timers[0].tcr == 105u,
+              "DSP56362 timerHalfTick wraps across 0xFFFFFFFF without stall (odd start)");
+        d.timers[0].tcr = 200u;
+        d.timerHalfTick = 0xFFFFFFFEULL;
+        d.runInstructions(10);
+        check(d.timerHalfTick == 0x100000008ULL && d.timers[0].tcr == 205u,
+              "DSP56362 timerHalfTick wraps across 0xFFFFFFFE without stall (even start)");
+
+        // Regression: halted-state timer continues advancing across compare match when TCIE=0.
+        d.reset(); d.hdi08.booting = false;
+        d.timers[0].tcsr = 0x01u;
+        d.timers[0].tcr = 0u;
+        d.timers[0].tcpr = 10u;
+        d.halted = true;
+        d.runInstructions(100);
+        check(d.timers[0].tcr == 50u && (d.timers[0].tcsr & (1u << 20)) != 0u,
+              "DSP56362 halted timer progresses past compare with TCIE=0");
+
+        // Regression: DO/DOR/REP use 24-bit LC in native mode and 16-bit LC when SR.SC (bit 13) is set.
+        auto checkLc = [&](uint32_t w0, uint32_t w1, uint32_t x0Val, bool scMode) {
+            d.reset(); d.hdi08.booting = false;
+            d.writeP(0x100, w0); d.writeP(0x101, w1);
+            d.writeP(0x102, 0u); d.writeP(0x103, 0u);
+            d.x0 = x0Val;
+            d.sr = scMode ? (0x0300u | (1u << 13)) : 0x0300u;
+            d.pc = 0x100;
+            d.runInstructions(1);
+            return d.lc;
+        };
+        check(checkLc(0x06C420u, 0u, 0x010002u, false) == 0x010002u &&
+                  checkLc(0x06C420u, 0u, 0x010002u, true) == 0x000002u &&
+                  checkLc(0x06C400u, 0x103u, 0x010005u, false) == 0x010005u &&
+                  checkLc(0x06C400u, 0x103u, 0x010005u, true) == 0x000005u &&
+                  checkLc(0x06C410u, 0x003u, 0x010007u, false) == 0x010007u &&
+                  checkLc(0x06C410u, 0x003u, 0x010007u, true) == 0x000007u,
+              "DSP56362 REP/DO/DOR use 24-bit LC in native mode and 16-bit LC in SR.SC mode");
     }
 }
 
@@ -442,17 +487,18 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
     cleanBoard.pushMidiMessage(a4Off, 3);
     cleanBoard.runMs(60);
 
-    // Verify 24-voice polyphony + OS 4.90 features (Reverb, Pattern Delay, Phaser, Osc 3, LFO 3) via SysEx/CC stay finite & audible.
+    // Verify 24-voice polyphony + OS 4.90 features (Reverb, Phaser, Osc 3, LFO 3) via verified SysEx/CC stay finite & audible.
     board.setHostSampleRate(48000.0);
     const uint8_t fxOn[] = {
-        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x00u, 71u, 3u, 0xF7u, // Page B: Osc 3 = Saw
-        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x00u, 72u, 90u, 0xF7u, // Osc 3 Vol
-        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x00u, 85u, 64u, 0xF7u, // LFO 3 Rate
+        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x40u, 41u, 2u, 0xF7u,  // Page B: Osc 3 = Saw
+        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x40u, 42u, 90u, 0xF7u, // Osc 3 Vol
+        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x40u, 7u, 64u, 0xF7u,  // LFO 3 Rate
         0xB0u, 112u, 2u,   // Delay/Reverb Mode = Reverb
         0xB0u, 113u, 80u,  // Reverb Send
-        0xB0u, 114u, 90u,  // Reverb Decay Time
-        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x00u, 1u, 6u, 0xF7u,   // Phaser 6-stage
-        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x00u, 2u, 80u, 0xF7u   // Phaser Mix
+        0xB0u, 116u, 90u,  // Reverb Decay Time
+        0xB0u, 117u, 3u,   // Reverb Type = Hall
+        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x40u, 84u, 5u, 0xF7u,  // Phaser 6-stage (0-based)
+        0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x40u, 85u, 80u, 0xF7u  // Phaser Mix
     };
     board.pushMidiMessage(fxOn, sizeof(fxOn));
     board.runMs(40);
@@ -509,6 +555,159 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
                            std::string(st.lcdLine1).find("TurboTest") != std::string::npos;
         check(tPk > 0.02f && loadedStart && syxOk,
               "turboMidi=true receives Note-On, Program Change A127, and 267-byte Single Dump SysEx");
+    }
+
+    // Regression: MCU clock drift (~0% over 46,875 native frames = 1,000,000 machine cycles).
+    {
+        virusclassic::VirusClassicBoard mb;
+        mb.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+        mb.setHostSampleRate(46875.0);
+        const uint64_t c0 = mb.mcu.totalCycles;
+        std::vector<float> zL(46875, 0.0f), zR(46875, 0.0f);
+        mb.renderHostBlock(zL.data(), zR.data(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 46875);
+        const uint64_t dc = mb.mcu.totalCycles - c0;
+        const double driftPct = std::abs(double(dc) - 1000000.0) / 1000000.0 * 100.0;
+        check(driftPct < 0.01, "SAB 80C535 MCU clock drift < 0.01% over 1 s native (got " +
+                                   std::to_string(dc) + " cycles)");
+    }
+
+    // Regression: Stereo L/R polarity and 0-sample skew across OUT 1/2/3 plus EXT IN L->L / R->R.
+    {
+        virusclassic::VirusClassicBoard sb;
+        sb.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+        sb.setHostSampleRate(46875.0);
+        sb.setTurboMidi(true);
+        sendProgramChange(sb, 0, 127);
+        sb.runMs(180);
+        const uint8_t dry[] = {
+            0xB0u, 112u, 0u, 0xB0u, 113u, 0u, 0xB0u, 33u, 0u,
+            0xB0u, 34u, 0u, 0xB0u, 105u, 0u, 0xB0u, 40u, 127u, 0xB0u, 10u, 64u
+        };
+        sb.pushMidiMessage(dry, sizeof(dry));
+        sb.runMs(60);
+        const uint8_t on[3] = { 0x90u, 60u, 120u };
+        sb.pushMidiMessage(on, 3);
+        constexpr int kN = 2048;
+        std::vector<float> o1L(kN), o1R(kN), o2L(kN), o2R(kN), o3L(kN), o3R(kN);
+        sb.renderHostBlock(o1L.data(), o1R.data(), o2L.data(), o2R.data(), o3L.data(), o3R.data(),
+                           nullptr, nullptr, kN);
+        auto peakOf = [](const std::vector<float>& v) {
+            float m = 0.0f;
+            for (float x : v) m = std::max(m, std::abs(x));
+            return m;
+        };
+        float d0 = 0.0f, d1 = 0.0f;
+        for (int i = 1; i < kN; ++i) {
+            d0 = std::max(d0, std::abs(o1L[static_cast<size_t>(i)] - o1R[static_cast<size_t>(i)]));
+            d1 = std::max(d1, std::abs(o1L[static_cast<size_t>(i)] - o1R[static_cast<size_t>(i - 1)]));
+        }
+        check(peakOf(o1L) > 0.05f && d0 < 1e-4f && d1 > 0.02f,
+              "OUT 1 dry center has 0-sample L/R skew");
+
+        auto sendSyx = [&](uint8_t page, uint8_t part, uint8_t idx, uint8_t val) {
+            const uint8_t m[11] = { 0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, page, part, idx, val, 0xF7u };
+            sb.pushMidiMessage(m, 11);
+        };
+        const uint8_t panL[3] = { 0xB0u, 10u, 0u };
+        const uint8_t panR[3] = { 0xB0u, 10u, 127u };
+        const uint8_t panC[3] = { 0xB0u, 10u, 64u };
+        sb.pushMidiMessage(panL, 3); sb.runMs(100);
+        sb.renderHostBlock(o1L.data(), o1R.data(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kN);
+        const bool out1LeftOk = (peakOf(o1L) > 0.05f && peakOf(o1R) < 1e-3f);
+        sb.pushMidiMessage(panR, 3); sb.runMs(100);
+        sb.renderHostBlock(o1L.data(), o1R.data(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kN);
+        const bool out1RightOk = (peakOf(o1R) > 0.05f && peakOf(o1L) < 1e-3f);
+        check(out1LeftOk && out1RightOk, "OUT 1 pan polarity is L->L and R->R");
+
+        sb.pushMidiMessage(panC, 3);
+        sendSyx(0x71u, 0x40u, 58u, 127u); // SecondOut Balance = 127
+        auto routeAndRender = [&](uint8_t sel) {
+            sendSyx(0x72u, 0x00u, 45u, sel);
+            sb.runMs(40);
+            sb.renderHostBlock(o1L.data(), o1R.data(), o2L.data(), o2R.data(), o3L.data(), o3R.data(),
+                               nullptr, nullptr, kN);
+        };
+        routeAndRender(4u); const bool o2LOnly = (peakOf(o2L) > 0.05f && peakOf(o2R) < 1e-3f);
+        routeAndRender(6u); const bool o2ROnly = (peakOf(o2R) > 0.05f && peakOf(o2L) < 1e-3f);
+        routeAndRender(5u);
+        float d2 = 0.0f;
+        for (int i = 0; i < kN; ++i) d2 = std::max(d2, std::abs(o2L[static_cast<size_t>(i)] - o2R[static_cast<size_t>(i)]));
+        routeAndRender(7u); const bool o3LOnly = (peakOf(o3L) > 0.05f && peakOf(o3R) < 1e-3f);
+        routeAndRender(9u); const bool o3ROnly = (peakOf(o3R) > 0.05f && peakOf(o3L) < 1e-3f);
+        routeAndRender(8u);
+        float d3 = 0.0f;
+        for (int i = 0; i < kN; ++i) d3 = std::max(d3, std::abs(o3L[static_cast<size_t>(i)] - o3R[static_cast<size_t>(i)]));
+        check(o2LOnly && o2ROnly && d2 < 1e-4f && o3LOnly && o3ROnly && d3 < 1e-4f,
+              "OUT 2 and OUT 3 polarity and 0-sample L/R skew via PageC #45");
+
+        // EXT IN L->L / R->R
+        const uint8_t off[3] = { 0x80u, 60u, 0u };
+        sb.pushMidiMessage(off, 3);
+        sendSyx(0x72u, 0x00u, 45u, 0u);
+        const uint8_t extCfg[6] = { 0xB0u, 101u, 3u, 0xB0u, 102u, 1u }; // Input=ToFX, Select=L+R
+        sb.pushMidiMessage(extCfg, sizeof(extCfg));
+        sb.runMs(120);
+        std::vector<float> inSine(kN), inZero(kN, 0.0f);
+        for (int i = 0; i < kN; ++i)
+            inSine[static_cast<size_t>(i)] = 0.5f * std::sin(6.2831853f * 1000.0f * float(i) / 46875.0f);
+        sb.renderHostBlock(o1L.data(), o1R.data(), nullptr, nullptr, nullptr, nullptr, inSine.data(), inZero.data(), kN);
+        const bool extL = (peakOf(o1L) > 0.1f && peakOf(o1R) < 1e-3f);
+        sb.runMs(30);
+        sb.renderHostBlock(o1L.data(), o1R.data(), nullptr, nullptr, nullptr, nullptr, inZero.data(), inSine.data(), kN);
+        const bool extR = (peakOf(o1R) > 0.1f && peakOf(o1L) < 1e-3f);
+        check(extL && extR, "EXT IN routes L->L and R->R without swap");
+    }
+
+    // Regression: Multi-mode enter/exit (PageC part=0 0x7A=2/0), live Single Dump checksum,
+    // live CC/SysEx edits in readEditBuffer, and boot() on lowercase edited patch without timeout.
+    {
+        virusclassic::VirusClassicBoard eb;
+        eb.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+        std::vector<uint8_t> dumpTx;
+        eb.setMidiOutCallback([&](uint8_t byte) { if (byte != 0xFEu) dumpTx.push_back(byte); });
+        const uint8_t req[10] = { 0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x30u, 0x01u, 0x00u, 0xF7u };
+        eb.pushMidiMessage(req, 10);
+        eb.runMs(350);
+        uint32_t ckSum = 0;
+        if (dumpTx.size() >= 267u) {
+            for (size_t i = 5u; i < 265u; ++i) ckSum += dumpTx[i];
+        }
+        check(dumpTx.size() == 267u && dumpTx[0] == 0xF0u && dumpTx[6] == 0x10u &&
+                  dumpTx[9] == 0x07u && dumpTx[265] == (ckSum & 0x7Fu) && dumpTx[266] == 0xF7u,
+              "Live OS 4.90 Single Dump matches 267-byte sum[5..264]&0x7F checksum formula");
+        eb.setMidiOutCallback(nullptr);
+
+        eb.setTurboMidi(true);
+        const uint8_t toMulti[11] = { 0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x72u, 0x00u, 0x7Au, 0x02u, 0xF7u };
+        const uint8_t toSingle[11] = { 0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x72u, 0x00u, 0x7Au, 0x00u, 0xF7u };
+        eb.pushMidiMessage(toMulti, 11);
+        eb.runMs(200);
+        const auto tm = eb.captureTelemetry();
+        const bool inMulti = virusclassic::hw::isLedLit(tm.ledBits, virusclassic::hw::LedBit::kMulti) &&
+                             !virusclassic::hw::isLedLit(tm.ledBits, virusclassic::hw::LedBit::kSingle) &&
+                             eb.sysRam[0x7F02u] == 2u;
+        eb.pushMidiMessage(toSingle, 11);
+        eb.runMs(200);
+        const auto ts = eb.captureTelemetry();
+        const bool backSingle = !virusclassic::hw::isLedLit(ts.ledBits, virusclassic::hw::LedBit::kMulti) &&
+                                virusclassic::hw::isLedLit(ts.ledBits, virusclassic::hw::LedBit::kSingle) &&
+                                eb.sysRam[0x7F02u] == 0u;
+        check(inMulti && backSingle, "Multi-mode enter/exit via PageC part=0 0x7A=2/0 updates LEDs and sysRam[0x7F02]");
+
+        const uint8_t cc[3] = { 0xB0u, 40u, 77u };
+        eb.pushMidiMessage(cc, 3);
+        const uint8_t syxLfo3[11] = { 0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x71u, 0x40u, 12u, 91u, 0xF7u };
+        eb.pushMidiMessage(syxLfo3, 11);
+        eb.runMs(120);
+        std::array<uint8_t, 256> editBuf{};
+        check(eb.readEditBuffer(editBuf.data()) && editBuf[40] == 77u && editBuf[128 + 12] == 91u,
+              "Live CC and PageB SysEx edits update readEditBuffer (sysRam[0..255])");
+
+        eb.reset(true);
+        const bool rebootOk = eb.boot(12000);
+        const auto rt = eb.captureTelemetry();
+        check(rebootOk && rt.esaiFrames < 500000u && std::string(rt.lcdLine0).find("a0") != std::string::npos,
+              "boot() on lowercase edited patch ('a0') completes early without timeout");
     }
 
     if (sweepAll1024) {

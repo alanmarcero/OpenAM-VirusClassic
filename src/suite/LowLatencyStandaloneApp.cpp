@@ -7,6 +7,7 @@
 #if defined(JucePlugin_Build_Standalone) && JucePlugin_Build_Standalone
 
 #include "StandaloneAudioBridge.h"
+#include <algorithm>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -66,7 +67,7 @@ void configureOptimalLowLatencyDriver(juce::AudioDeviceManager &dm)
                         chosen = s;
                 }
                 if (chosen == 0 && !sizes.isEmpty())
-                    chosen = sizes[0];
+                    chosen = *std::min_element(sizes.begin(), sizes.end());
                 if (chosen > 0)
                     setup.bufferSize = chosen;
             } else {
@@ -90,10 +91,23 @@ void ensureActiveAudioDeviceWithRecovery(juce::AudioDeviceManager &dm, juce::Pro
         configureOptimalLowLatencyDriver(dm);
         return;
     }
-    // If saved audio device is missing/unplugged (either nullptr or fell back without updating setup name), recover cleanly
+    // If saved audio device is missing/unplugged, recover cleanly without clobbering dual-device combined names
     auto *cur = dm.getCurrentAudioDevice();
+    if (cur == nullptr || !cur->isOpen()) {
+        configureOptimalLowLatencyDriver(dm);
+        return;
+    }
     const auto setup = dm.getAudioDeviceSetup();
-    if (cur == nullptr || (setup.outputDeviceName.isNotEmpty() && cur->getName() != setup.outputDeviceName))
+    if (setup.outputDeviceName.isEmpty())
+        return;
+    if (auto *type = dm.getCurrentDeviceTypeObject()) {
+        const auto outs = type->getDeviceNames(false);
+        if (!outs.isEmpty() && !outs.contains(setup.outputDeviceName)) {
+            configureOptimalLowLatencyDriver(dm);
+            return;
+        }
+    }
+    if (setup.inputDeviceName.isEmpty() && cur->getName() != setup.outputDeviceName)
         configureOptimalLowLatencyDriver(dm);
 }
 

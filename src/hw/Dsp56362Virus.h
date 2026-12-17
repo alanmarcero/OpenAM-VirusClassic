@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <vector>
 
-#if defined(__clang__) && defined(__x86_64__) && defined(__has_attribute)
+#if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__)) && defined(__has_attribute)
 #if __has_attribute(preserve_most)
 #define VC_COLD_ABI __attribute__((noinline, cold, preserve_most))
 #endif
@@ -266,7 +266,7 @@ public:
     std::array<TimerUnit, 3> timers{};
     uint32_t tplr = 0;
     uint32_t tpcr = 0;
-    uint32_t timerHalfTick = 0;
+    uint64_t timerHalfTick = 0;
 
     // System & Interrupt Controller registers ($FFFFF0..$FFFFFF)
     uint32_t iprc = 0;
@@ -293,7 +293,10 @@ public:
     void hostWrite8(uint8_t regOffset, uint8_t val);
     bool hostHreqActive() const;
 
-    // Audio clocking: called twice per 46,875 Hz stereo frame (isLeft=true then false).
+    // Audio clocking: call beginEsaiSlot before each DSP half-frame and latchEsaiTx after
+    // so captured TX samples align with their slot; clockEsaiSlot preserves the legacy single call.
+    void beginEsaiSlot(bool isLeft, int32_t extInSample);
+    void latchEsaiTx(bool isLeft);
     void clockEsaiSlot(bool isLeft, int32_t extInSample);
 
     // Execute up to maxInsns instructions (stops early if halted waiting for IRQ or booting).
@@ -312,7 +315,10 @@ public:
     void writeY(uint32_t addr, uint32_t val);
 
 private:
-    static inline int64_t signExt56(int64_t v) { return (v << 8) >> 8; }
+    static inline int64_t shl64(int64_t v, unsigned shift) {
+        return static_cast<int64_t>(static_cast<uint64_t>(v) << shift);
+    }
+    static inline int64_t signExt56(int64_t v) { return shl64(v, 8u) >> 8; }
     static inline int32_t signExt24(uint32_t v) {
         return static_cast<int32_t>((v & kMask24) << 8) >> 8;
     }
@@ -331,6 +337,42 @@ private:
         return 0;
     }
 
+    static inline void invalidateExtCacheWord(uint32_t idx, const uint8_t* extPage,
+                                              DecodedOp* cacheExt, void* compileFn) noexcept {
+        const uint32_t page = idx >> 8;
+        const bool atPageStart = (idx & 0xFFu) == 0u;
+#if defined(__GNUC__) || defined(__clang__)
+        const bool pageHot = __builtin_expect(extPage[page] != 0u, 0) != 0;
+#else
+        const bool pageHot = extPage[page] != 0u;
+#endif
+        if (pageHot) {
+            if (cacheExt[idx].kind != DecKind::Uncompiled) {
+                cacheExt[idx].kind = DecKind::Uncompiled;
+                cacheExt[idx].handler = compileFn;
+            }
+            if (!atPageStart && cacheExt[idx - 1u].kind != DecKind::Uncompiled) {
+                cacheExt[idx - 1u].kind = DecKind::Uncompiled;
+                cacheExt[idx - 1u].handler = compileFn;
+            }
+        }
+#if defined(__GNUC__) || defined(__clang__)
+        const bool prevHot = __builtin_expect(atPageStart && idx > 0u && extPage[page - 1u] != 0u &&
+                                              cacheExt[idx - 1u].kind != DecKind::Uncompiled, 0) != 0;
+#else
+        const bool prevHot = atPageStart && idx > 0u && extPage[page - 1u] != 0u &&
+                             cacheExt[idx - 1u].kind != DecKind::Uncompiled;
+#endif
+        if (prevHot) {
+            cacheExt[idx - 1u].kind = DecKind::Uncompiled;
+            cacheExt[idx - 1u].handler = compileFn;
+        }
+    }
+
+    inline void invalidateExtCacheWord(uint32_t idx) noexcept {
+        invalidateExtCacheWord(idx, extCodePage.data(), pCacheExt.data(), compileHandler);
+    }
+
     inline void fastWriteX(uint32_t addr, uint32_t val) {
         addr &= kMask24;
         val &= kMask24;
@@ -341,14 +383,7 @@ private:
         if (addr >= kExtBase && addr < kExtBase + kExtSize) {
             const uint32_t idx = addr - kExtBase;
             extRam[idx] = val;
-            if (extCodePage[idx >> 8] && pCacheExt[idx].kind != DecKind::Uncompiled) {
-                pCacheExt[idx].kind = DecKind::Uncompiled;
-                pCacheExt[idx].handler = compileHandler;
-            }
-            if (idx > 0 && extCodePage[(idx - 1u) >> 8] && pCacheExt[idx - 1u].kind != DecKind::Uncompiled) {
-                pCacheExt[idx - 1u].kind = DecKind::Uncompiled;
-                pCacheExt[idx - 1u].handler = compileHandler;
-            }
+            invalidateExtCacheWord(idx);
             return;
         }
         if (addr >= 0xFFFF80u)
@@ -379,14 +414,7 @@ private:
         if (addr >= kExtBase && addr < kExtBase + kExtSize) {
             const uint32_t idx = addr - kExtBase;
             extRam[idx] = val;
-            if (extCodePage[idx >> 8] && pCacheExt[idx].kind != DecKind::Uncompiled) {
-                pCacheExt[idx].kind = DecKind::Uncompiled;
-                pCacheExt[idx].handler = compileHandler;
-            }
-            if (idx > 0 && extCodePage[(idx - 1u) >> 8] && pCacheExt[idx - 1u].kind != DecKind::Uncompiled) {
-                pCacheExt[idx - 1u].kind = DecKind::Uncompiled;
-                pCacheExt[idx - 1u].handler = compileHandler;
-            }
+            invalidateExtCacheWord(idx);
             return;
         }
         if (addr >= 0xFFFF80u)
@@ -409,8 +437,8 @@ private:
         val &= kMask24;
         if (idx >= REG_X0 && idx <= REG_Y1) { xy[idx - REG_X0] = val; return; }
         if (idx >= REG_R0 && idx <= REG_R7) { r[idx - REG_R0] = val; return; }
-        if (idx == REG_A)  { a = int64_t(signExt24(val)) << 24; return; }
-        if (idx == REG_B)  { b = int64_t(signExt24(val)) << 24; return; }
+        if (idx == REG_A)  { a = shl64(signExt24(val), 24u); return; }
+        if (idx == REG_B)  { b = shl64(signExt24(val), 24u); return; }
         if (idx == REG_A1) { a = signExt56((a & ~0x0000FFFFFF000000LL) | (int64_t(val) << 24)); return; }
         if (idx == REG_B1) { b = signExt56((b & ~0x0000FFFFFF000000LL) | (int64_t(val) << 24)); return; }
         if (idx == REG_A0) { a = signExt56((a & ~int64_t(kMask24)) | int64_t(val)); return; }
@@ -431,7 +459,7 @@ private:
 
     inline void fastReadAcc48Limited(int64_t acc, uint32_t& hi, uint32_t& lo) {
         if ((sr & (SR_S0 | SR_S1)) != 0)
-            acc = (sr & SR_S1) ? (acc << 1) : (acc >> 1);
+            acc = (sr & SR_S1) ? shl64(acc, 1u) : (acc >> 1);
         const int64_t ext = acc >> 47;
         if (ext != 0 && ext != -1) {
             sr |= SR_L;
@@ -448,17 +476,17 @@ private:
         if (res56 == 0) s |= SR_Z;
         if (res56 < 0)  s |= SR_N;
         int64_t v = res56;
-        if ((s & (SR_S0 | SR_S1)) != 0) v = (s & SR_S1) ? (v << 1) : (v >> 1);
+        if ((s & (SR_S0 | SR_S1)) != 0) v = (s & SR_S1) ? shl64(v, 1u) : (v >> 1);
         const int64_t ext = v >> 47;
         if (ext != 0 && ext != -1) s |= SR_E;
-        if (((v ^ (v << 1)) & (1LL << 47)) == 0) s |= SR_U;
+        if (((v ^ shl64(v, 1u)) & (1LL << 47)) == 0) s |= SR_U;
         sr = s;
     }
 
     inline void fastUpdateAddrReg(uint8_t regIdx, int32_t delta) {
         const uint32_t mod = m[regIdx];
-        if (mod == 0xFFFFFFu || mod == 0x00FFFFu) {
-            r[regIdx] = static_cast<uint32_t>(r[regIdx] + delta) & kMask24;
+        if ((mod & 0xFFFFu) == 0xFFFFu) {
+            r[regIdx] = (r[regIdx] + static_cast<uint32_t>(delta)) & kMask24;
             return;
         }
         updateAddrReg(regIdx, delta);
@@ -550,6 +578,17 @@ private:
     inline bool hasPendingIrq() const {
         return hasServiceableIrq(sr);
     }
+
+    inline void syncPendingTimers() {
+        if (pendingTimerCycles_ == 0u)
+            return;
+        const uint32_t cycles = pendingTimerCycles_;
+        pendingTimerCycles_ = 0u;
+        advanceTimersBy(cycles);
+    }
+
+    uint32_t pendingTimerCycles_ = 0u;
+    bool     timerDirty_ = false;
 
     uint32_t cyclesToNextTimerEvent() const;
     void advanceTimersBy(uint32_t dspCycles);

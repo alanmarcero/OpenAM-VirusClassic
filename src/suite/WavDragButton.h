@@ -3,10 +3,25 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
+#include <cmath>
 #include <functional>
+#include <memory>
 
 namespace suite
 {
+
+inline juce::File makeTempDragExportFile(const juce::String &baseName, const juce::String &fallbackName,
+                                         const juce::String &extension)
+{
+    auto clean = juce::File::createLegalFileName(baseName.trim());
+    if (clean.isEmpty() || clean == "." || clean == "..")
+        clean = fallbackName;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAM_DragExports");
+    if (!dir.isDirectory() && !dir.createDirectory().wasOk())
+        return {};
+    return dir.getChildFile(clean + extension);
+}
 
 // Drag-to-DAW WAV preview button: renders a short note/clip via callback to a temp .wav and starts an OS file drag.
 class WavDragButton final : public juce::TextButton
@@ -21,6 +36,12 @@ public:
     }
 
     std::function<juce::File()> renderWavFile;
+
+    void mouseDown(const juce::MouseEvent &e) override
+    {
+        dragStarted_ = false;
+        juce::TextButton::mouseDown(e);
+    }
 
     void mouseDrag(const juce::MouseEvent &e) override
     {
@@ -43,23 +64,30 @@ public:
     // Helper: writes stereo float buffer to a temporary 24-bit WAV file.
     static juce::File writeTempWav(const juce::String &baseName, const juce::AudioBuffer<float> &buf, double sampleRate)
     {
-        const auto clean = juce::File::createLegalFileName(baseName.trim().isEmpty() ? "OpenAM_Clip" : baseName.trim());
-        const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAM_DragExports");
-        dir.createDirectory();
-        const auto file = dir.getChildFile(clean + ".wav");
-        file.deleteFile();
-        std::unique_ptr<juce::OutputStream> stream(file.createOutputStream());
-        if (stream == nullptr)
+        if (!std::isfinite(sampleRate) || sampleRate <= 0.0 || buf.getNumChannels() <= 0)
             return {};
-        juce::WavAudioFormat wav;
-        const auto opts = juce::AudioFormatWriterOptions()
-                              .withSampleRate(sampleRate)
-                              .withNumChannels(std::max(1, buf.getNumChannels()))
-                              .withBitsPerSample(24);
-        auto writer = wav.createWriterFor(stream, opts);
-        if (writer == nullptr)
+        const auto file = makeTempDragExportFile(baseName, "OpenAM_Clip", ".wav");
+        if (file == juce::File())
             return {};
-        writer->writeFromAudioSampleBuffer(buf, 0, buf.getNumSamples());
+        juce::TemporaryFile tmp(file);
+        {
+            std::unique_ptr<juce::OutputStream> stream(tmp.getFile().createOutputStream());
+            if (stream == nullptr)
+                return {};
+            juce::WavAudioFormat wav;
+            const auto opts = juce::AudioFormatWriterOptions()
+                                  .withSampleRate(sampleRate)
+                                  .withNumChannels(buf.getNumChannels())
+                                  .withBitsPerSample(24);
+            auto writer = wav.createWriterFor(stream, opts);
+            if (writer == nullptr)
+                return {};
+            if (!writer->writeFromAudioSampleBuffer(buf, 0, buf.getNumSamples()))
+                return {};
+            writer->flush();
+        }
+        if (!tmp.overwriteTargetFileWithTemporary())
+            return {};
         return file;
     }
 
@@ -80,6 +108,12 @@ public:
     }
 
     std::function<juce::File()> renderMidiFile;
+
+    void mouseDown(const juce::MouseEvent &e) override
+    {
+        dragStarted_ = false;
+        juce::TextButton::mouseDown(e);
+    }
 
     void mouseDrag(const juce::MouseEvent &e) override
     {
@@ -102,22 +136,33 @@ public:
     static juce::File writeTempMidi(const juce::String &baseName, const juce::MidiMessageSequence &seq,
                                     double bpm = 120.0, short ticksPerQuarter = 480)
     {
-        const auto clean = juce::File::createLegalFileName(baseName.trim().isEmpty() ? "OpenAM_Pattern" : baseName.trim());
-        const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAM_DragExports");
-        dir.createDirectory();
-        const auto file = dir.getChildFile(clean + ".mid");
+        const auto file = makeTempDragExportFile(baseName, "OpenAM_Pattern", ".mid");
+        if (file == juce::File())
+            return {};
         juce::MidiFile mf;
-        mf.setTicksPerQuarterNote(ticksPerQuarter);
+        mf.setTicksPerQuarterNote(std::max<short>(1, ticksPerQuarter));
         juce::MidiMessageSequence track = seq;
-        const int mpqn = static_cast<int>(std::round(60000000.0 / std::clamp(bpm, 30.0, 300.0)));
+        const double safeBpm = std::isfinite(bpm) ? std::clamp(bpm, 30.0, 300.0) : 120.0;
+        const int mpqn = static_cast<int>(std::round(60000000.0 / safeBpm));
         track.addEvent(juce::MidiMessage::tempoMetaEvent(mpqn), 0.0);
         track.sort();
         track.updateMatchedPairs();
         mf.addTrack(track);
-        juce::FileOutputStream out(file);
-        if (!out.openedOk())
+        juce::TemporaryFile tmp(file);
+        {
+            juce::FileOutputStream out(tmp.getFile());
+            if (!out.openedOk())
+                return {};
+            out.setPosition(0);
+            out.truncate();
+            if (!mf.writeTo(out))
+                return {};
+            out.flush();
+            if (out.getStatus().failed())
+                return {};
+        }
+        if (!tmp.overwriteTargetFileWithTemporary())
             return {};
-        mf.writeTo(out);
         return file;
     }
 

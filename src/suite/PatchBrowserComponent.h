@@ -4,6 +4,7 @@
 #include "PatchBankManager.h"
 #include "SuiteToolbar.h"
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 #include <functional>
 #include <vector>
 
@@ -51,13 +52,7 @@ public:
 
         addAndMakeVisible(closeBtn_);
         closeBtn_.setButtonText("Close");
-        closeBtn_.onClick = [this]() {
-            if (cb_.onStopAudition)
-                cb_.onStopAudition();
-            setVisible(false);
-            if (cb_.onClose)
-                cb_.onClose();
-        };
+        closeBtn_.onClick = [this]() { closeBrowser(); };
 
         // Search & Filter controls
         searchBox_.setTitle("Search Patches");
@@ -66,13 +61,7 @@ public:
             filter_.searchText = searchBox_.getText();
             refreshFilteredList();
         };
-        searchBox_.onEscapeKey = [this]() {
-            if (cb_.onStopAudition)
-                cb_.onStopAudition();
-            setVisible(false);
-            if (cb_.onClose)
-                cb_.onClose();
-        };
+        searchBox_.onEscapeKey = [this]() { closeBrowser(); };
         addAndMakeVisible(searchBox_);
 
         int cid = 1;
@@ -116,6 +105,7 @@ public:
         favOnlyBtn_.setButtonText("Favs Only");
         favOnlyBtn_.setClickingTogglesState(true);
         favOnlyBtn_.onClick = [this]() {
+            favoritesViaNav_ = false;
             filter_.favoritesOnly = favOnlyBtn_.getToggleState();
             refreshFilteredList();
         };
@@ -162,6 +152,11 @@ public:
         renBankBtn_.onClick = [this]() { promptRenameBank(); };
         addAndMakeVisible(renBankBtn_);
 
+        dupBankBtn_.setButtonText("Dup");
+        dupBankBtn_.setTooltip("Duplicate selected user bank");
+        dupBankBtn_.onClick = [this]() { duplicateSelectedBank(); };
+        addAndMakeVisible(dupBankBtn_);
+
         delBankBtn_.setButtonText("Del");
         delBankBtn_.setTooltip("Delete selected user bank");
         delBankBtn_.onClick = [this]() { deleteSelectedBank(); };
@@ -189,6 +184,11 @@ public:
             addAndMakeVisible(b);
         };
 
+        auto wireOptBtn = [&](juce::TextButton &b, const juce::String &txt, bool enabled, std::function<void()> fn) {
+            wireBtn(b, txt, std::move(fn));
+            b.setEnabled(enabled);
+        };
+
         wireBtn(saveMetaBtn_, "Save Meta", [this]() { commitInspectorMeta(); });
         wireBtn(favToggleBtn_, "Star Fav", [this]() { toggleSelectedFavorite(); });
         wireBtn(setDefaultBtn_, "Set Default", [this]() {
@@ -196,24 +196,24 @@ public:
                 manager_.setDefaultPatchUri(selectedPatch_.uri);
         });
         wireBtn(addToPlBtn_, "+To Setlist", [this]() { addSelectedToFirstPlaylist(); });
-        wireBtn(saveBtn_, "Save", [this]() {
+        wireOptBtn(saveBtn_, "Save", static_cast<bool>(cb_.onSavePatch), [this]() {
             if (cb_.onSavePatch)
                 cb_.onSavePatch(nameEdit_.getText().trim(), saveCatBox_.getText());
         });
-        wireBtn(saveAsBtn_, "Save As", [this]() {
+        wireOptBtn(saveAsBtn_, "Save As", static_cast<bool>(cb_.onSavePatchAs), [this]() {
             if (cb_.onSavePatchAs)
                 cb_.onSavePatchAs(nameEdit_.getText().trim(), saveCatBox_.getText());
         });
-        wireBtn(revertBtn_, "Revert", [this]() { if (cb_.onRevertPatch) cb_.onRevertPatch(); });
-        wireBtn(initBtn_, "Init", [this]() { if (cb_.onInitPatch) cb_.onInitPatch(); });
-        wireBtn(mutSubtleBtn_, "Mut 8%", [this]() { if (cb_.onMutatePatch) cb_.onMutatePatch(0.08f); });
-        wireBtn(mutMedBtn_, "Mut 20%", [this]() { if (cb_.onMutatePatch) cb_.onMutatePatch(0.20f); });
-        wireBtn(mutFullBtn_, "Rand", [this]() { if (cb_.onMutatePatch) cb_.onMutatePatch(1.00f); });
-        wireBtn(copyBtn_, "Copy", [this]() { if (cb_.onCopyPatch) cb_.onCopyPatch(); });
-        wireBtn(pasteBtn_, "Paste", [this]() { if (cb_.onPastePatch) cb_.onPastePatch(); });
-        wireBtn(importBtn_, "Import", [this]() { if (cb_.onImportFiles) cb_.onImportFiles(); });
-        wireBtn(exportSyxBtn_, "Exp .syx", [this]() { if (cb_.onExportSyx) cb_.onExportSyx(); });
-        wireBtn(exportZipBtn_, "Exp .zip", [this]() { if (cb_.onExportZip) cb_.onExportZip(); });
+        wireOptBtn(revertBtn_, "Revert", static_cast<bool>(cb_.onRevertPatch), [this]() { if (cb_.onRevertPatch) cb_.onRevertPatch(); });
+        wireOptBtn(initBtn_, "Init", static_cast<bool>(cb_.onInitPatch), [this]() { if (cb_.onInitPatch) cb_.onInitPatch(); });
+        wireOptBtn(mutSubtleBtn_, "Mut 8%", static_cast<bool>(cb_.onMutatePatch), [this]() { if (cb_.onMutatePatch) cb_.onMutatePatch(0.08f); });
+        wireOptBtn(mutMedBtn_, "Mut 20%", static_cast<bool>(cb_.onMutatePatch), [this]() { if (cb_.onMutatePatch) cb_.onMutatePatch(0.20f); });
+        wireOptBtn(mutFullBtn_, "Rand", static_cast<bool>(cb_.onMutatePatch), [this]() { if (cb_.onMutatePatch) cb_.onMutatePatch(1.00f); });
+        wireOptBtn(copyBtn_, "Copy", static_cast<bool>(cb_.onCopyPatch), [this]() { if (cb_.onCopyPatch) cb_.onCopyPatch(); });
+        wireOptBtn(pasteBtn_, "Paste", static_cast<bool>(cb_.onPastePatch), [this]() { if (cb_.onPastePatch) cb_.onPastePatch(); });
+        wireOptBtn(importBtn_, "Import", static_cast<bool>(cb_.onImportFiles), [this]() { if (cb_.onImportFiles) cb_.onImportFiles(); });
+        wireOptBtn(exportSyxBtn_, "Exp .syx", static_cast<bool>(cb_.onExportSyx), [this]() { if (cb_.onExportSyx) cb_.onExportSyx(); });
+        wireOptBtn(exportZipBtn_, "Exp .zip", static_cast<bool>(cb_.onExportZip), [this]() { if (cb_.onExportZip) cb_.onExportZip(); });
 
         reload();
     }
@@ -252,11 +252,7 @@ public:
     bool keyPressed(const juce::KeyPress &key) override
     {
         if (key == juce::KeyPress::escapeKey) {
-            if (cb_.onStopAudition)
-                cb_.onStopAudition();
-            setVisible(false);
-            if (cb_.onClose)
-                cb_.onClose();
+            closeBrowser();
             return true;
         }
         // Let focused text editors handle character input cleanly.
@@ -270,6 +266,8 @@ public:
                 return true;
             const int cur = patchList_.getSelectedRow();
             const int next = std::clamp((cur < 0 ? 0 : cur) + (key == juce::KeyPress::downKey ? 1 : -1), 0, n - 1);
+            if (next == cur)
+                return true;
             patchList_.selectRow(next);
             selectedPatch_ = filtered_[static_cast<size_t>(next)];
             populateInspector(selectedPatch_);
@@ -297,11 +295,7 @@ public:
                     cb_.onLoadPatch(selectedPatch_);
                 manager_.recordRecent(selectedPatch_.uri);
             }
-            if (cb_.onStopAudition)
-                cb_.onStopAudition();
-            setVisible(false);
-            if (cb_.onClose)
-                cb_.onClose();
+            closeBrowser();
             return true;
         }
         return false;
@@ -369,9 +363,11 @@ public:
         leftFoot.removeFromLeft(3);
         addPlaylistBtn_.setBounds(leftFoot);
 
-        const int halfFoot = (leftFoot2.getWidth() - 4) / 2;
-        renBankBtn_.setBounds(leftFoot2.removeFromLeft(halfFoot));
-        leftFoot2.removeFromLeft(4);
+        const int thirdFoot = (leftFoot2.getWidth() - 6) / 3;
+        renBankBtn_.setBounds(leftFoot2.removeFromLeft(thirdFoot));
+        leftFoot2.removeFromLeft(3);
+        dupBankBtn_.setBounds(leftFoot2.removeFromLeft(thirdFoot));
+        leftFoot2.removeFromLeft(3);
         delBankBtn_.setBounds(leftFoot2);
 
         patchList_.setBounds(center);
@@ -481,7 +477,9 @@ private:
             });
         }
         for (const auto &c : manager_.cartridgeSlots()) {
-            const auto fileLabel = c.loadedPath.isEmpty() ? juce::String("(Empty)") : juce::File(c.loadedPath).getFileName();
+            const auto fileLabel = c.loadedPath.isEmpty()
+                                       ? juce::String("(Empty)")
+                                       : juce::File::createFileWithoutCheckingPath(c.loadedPath).getFileName();
             bankRows_.push_back({BankNavRow::Kind::Cartridge, "[SLOT] " + c.label + ": " + fileLabel, c.slotId, -1});
         }
         for (const auto &pl : manager_.playlists()) {
@@ -492,11 +490,66 @@ private:
                 -1
             });
         }
+        if (filter_.bankId.isNotEmpty()
+            && std::none_of(banks.begin(), banks.end(), [this](const BankRecord &b) { return b.id == filter_.bankId; })) {
+            filter_.bankId.clear();
+        }
+        const auto &playlists = manager_.playlists();
+        if (filter_.playlistId.isNotEmpty()
+            && std::none_of(playlists.begin(), playlists.end(),
+                            [this](const Playlist &pl) { return pl.id == filter_.playlistId; })) {
+            filter_.playlistId.clear();
+        }
         bankList_.updateContent();
+        updateBankCrudButtons();
+    }
+
+    void closeBrowser()
+    {
+        if (cb_.onStopAudition)
+            cb_.onStopAudition();
+        setVisible(false);
+        if (cb_.onClose)
+            cb_.onClose();
+    }
+
+    const BankRecord *selectedUserBank() const noexcept
+    {
+        const int row = bankList_.getSelectedRow();
+        if (row < 0 || row >= static_cast<int>(bankRows_.size()))
+            return nullptr;
+        const auto &item = bankRows_[static_cast<size_t>(row)];
+        if (item.kind != BankNavRow::Kind::Bank || item.bankVecIndex < 0)
+            return nullptr;
+        const auto &banks = manager_.banks();
+        if (item.bankVecIndex >= static_cast<int>(banks.size()))
+            return nullptr;
+        const auto &bank = banks[static_cast<size_t>(item.bankVecIndex)];
+        if (bank.kind != BankKind::User || bank.readOnly)
+            return nullptr;
+        return &bank;
+    }
+
+    void updateBankCrudButtons()
+    {
+        const bool userBank = (selectedUserBank() != nullptr);
+        addBankBtn_.setEnabled(static_cast<bool>(cb_.onCreateUserBank));
+        renBankBtn_.setEnabled(userBank && static_cast<bool>(cb_.onRenameUserBank));
+        dupBankBtn_.setEnabled(userBank && static_cast<bool>(cb_.onDuplicateUserBank));
+        delBankBtn_.setEnabled(userBank && static_cast<bool>(cb_.onDeleteUserBank));
+
+        const int row = bankList_.getSelectedRow();
+        const int bankIdx = (row >= 0 && row < static_cast<int>(bankRows_.size()))
+                                ? bankRows_[static_cast<size_t>(row)].bankVecIndex
+                                : -1;
+        const int numBanks = static_cast<int>(manager_.banks().size());
+        bankUpBtn_.setEnabled(bankIdx > 0 && bankIdx < numBanks);
+        bankDownBtn_.setEnabled(bankIdx >= 0 && bankIdx + 1 < numBanks);
     }
 
     void onBankRowSelected(int row)
     {
+        updateBankCrudButtons();
         if (row < 0 || row >= static_cast<int>(bankRows_.size()))
             return;
         const auto &item = bankRows_[static_cast<size_t>(row)];
@@ -504,16 +557,24 @@ private:
         filter_.playlistId.clear();
         filter_.recentsOnly = false;
         if (item.kind == BankNavRow::Kind::Favorites) {
+            if (!filter_.favoritesOnly)
+                favoritesViaNav_ = true;
             filter_.favoritesOnly = true;
             favOnlyBtn_.setToggleState(true, juce::dontSendNotification);
-        } else {
-            if (item.kind == BankNavRow::Kind::Recents)
-                filter_.recentsOnly = true;
-            else if (item.kind == BankNavRow::Kind::Bank)
-                filter_.bankId = item.id;
-            else if (item.kind == BankNavRow::Kind::Playlist)
-                filter_.playlistId = item.id;
+            refreshFilteredList();
+            return;
         }
+        if (favoritesViaNav_) {
+            favoritesViaNav_ = false;
+            filter_.favoritesOnly = false;
+            favOnlyBtn_.setToggleState(false, juce::dontSendNotification);
+        }
+        if (item.kind == BankNavRow::Kind::Recents)
+            filter_.recentsOnly = true;
+        if (item.kind == BankNavRow::Kind::Bank)
+            filter_.bankId = item.id;
+        if (item.kind == BankNavRow::Kind::Playlist)
+            filter_.playlistId = item.id;
         refreshFilteredList();
     }
 
@@ -549,7 +610,8 @@ private:
             return;
         const auto &p = filtered_[static_cast<size_t>(row)];
         const bool isCurrent = (p.uri == currentUri_);
-        const bool isFav = manager_.isFavorite(p.uri);
+        const auto meta = manager_.metadataFor(p.uri);
+        const bool isFav = meta.favorite;
 
         g.fillAll(selected ? theme_.accent.withAlpha(0.35f)
                            : (row % 2 == 0 ? theme_.surface : theme_.bg));
@@ -562,7 +624,6 @@ private:
         const juce::String disp = (isCurrent && currentDirty_ ? "* " : "") + p.name;
         g.drawText(disp, 26, 0, w - 120, h, juce::Justification::centredLeft, true);
 
-        const auto meta = manager_.metadataFor(p.uri);
         const juce::String cat = meta.customCategory.isNotEmpty() ? meta.customCategory
                                : (p.nativeCategory.isNotEmpty() ? p.nativeCategory : p.stdCategory);
         g.setColour(theme_.muted);
@@ -598,23 +659,21 @@ private:
         if (cb_.onLoadPatch)
             cb_.onLoadPatch(selectedPatch_);
         manager_.recordRecent(selectedPatch_.uri);
-        if (cb_.onStopAudition)
-            cb_.onStopAudition();
-        setVisible(false);
-        if (cb_.onClose)
-            cb_.onClose();
+        closeBrowser();
     }
 
     void populateInspector(const PatchRecord &p)
     {
         const auto meta = manager_.metadataFor(p.uri);
         nameEdit_.setText(p.name, false);
+        int matchedCat = 0;
         for (int i = 0; i < saveCatBox_.getNumItems(); ++i) {
             if (saveCatBox_.getItemText(i).equalsIgnoreCase(p.nativeCategory)) {
-                saveCatBox_.setSelectedItemIndex(i, juce::dontSendNotification);
+                matchedCat = i;
                 break;
             }
         }
+        saveCatBox_.setSelectedItemIndex(matchedCat, juce::dontSendNotification);
         authorEdit_.setText(meta.author, false);
         notesEdit_.setText(meta.notes, false);
         tagsEdit_.setText(meta.tags.joinIntoString(", "), false);
@@ -662,13 +721,18 @@ private:
         auto *aw = new juce::AlertWindow("New User Bank", "Enter folder name for the new user bank:",
                                          juce::MessageBoxIconType::NoIcon, this);
         aw->addTextEditor("name", "My Bank", "Bank Name:");
-        aw->addButton("Create", 1);
-        aw->addButton("Cancel", 0);
-        aw->enterModalState(true, juce::ModalCallbackFunction::create([this, aw, safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
-            if (res == 1 && safe != nullptr && cb_.onCreateUserBank) {
-                cb_.onCreateUserBank(aw->getTextEditorContents("name").trim());
-                reload();
-            }
+        aw->addButton("Create", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([this,
+            safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
+            safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
+            if (res != 1 || safe == nullptr || safeAw == nullptr || !cb_.onCreateUserBank)
+                return;
+            const auto name = safeAw->getTextEditorContents("name").trim();
+            if (name.isEmpty())
+                return;
+            cb_.onCreateUserBank(name);
+            reload();
         }), true);
     }
 
@@ -676,43 +740,51 @@ private:
     {
         if (!cb_.onRenameUserBank)
             return;
-        const int row = bankList_.getSelectedRow();
-        if (row < 0 || row >= static_cast<int>(bankRows_.size()))
+        const auto *bank = selectedUserBank();
+        if (bank == nullptr)
             return;
-        const auto &item = bankRows_[static_cast<size_t>(row)];
-        if (item.kind != BankNavRow::Kind::Bank || item.bankVecIndex < 0)
-            return;
-        const auto &banks = manager_.banks();
-        if (item.bankVecIndex >= static_cast<int>(banks.size()) || banks[static_cast<size_t>(item.bankVecIndex)].readOnly)
-            return;
-        const auto bankId = item.id;
+        const auto bankId = bank->id;
         auto *aw = new juce::AlertWindow("Rename User Bank", "Enter new name for user bank:",
                                          juce::MessageBoxIconType::NoIcon, this);
-        aw->addTextEditor("name", banks[static_cast<size_t>(item.bankVecIndex)].name, "Name:");
-        aw->addButton("Rename", 1);
-        aw->addButton("Cancel", 0);
-        aw->enterModalState(true, juce::ModalCallbackFunction::create([this, aw, bankId, safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
-            if (res == 1 && safe != nullptr && cb_.onRenameUserBank) {
-                cb_.onRenameUserBank(bankId, aw->getTextEditorContents("name").trim());
-                reload();
-            }
+        aw->addTextEditor("name", bank->name, "Name:");
+        aw->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([this, bankId,
+            safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
+            safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
+            if (res != 1 || safe == nullptr || safeAw == nullptr || !cb_.onRenameUserBank)
+                return;
+            const auto name = safeAw->getTextEditorContents("name").trim();
+            if (name.isEmpty())
+                return;
+            cb_.onRenameUserBank(bankId, name);
+            reload();
         }), true);
+    }
+
+    void duplicateSelectedBank()
+    {
+        if (!cb_.onDuplicateUserBank)
+            return;
+        const auto *bank = selectedUserBank();
+        if (bank == nullptr)
+            return;
+        const auto bankId = bank->id;
+        cb_.onDuplicateUserBank(bankId);
+        reload();
     }
 
     void deleteSelectedBank()
     {
         if (!cb_.onDeleteUserBank)
             return;
-        const int row = bankList_.getSelectedRow();
-        if (row < 0 || row >= static_cast<int>(bankRows_.size()))
+        const auto *bank = selectedUserBank();
+        if (bank == nullptr)
             return;
-        const auto &item = bankRows_[static_cast<size_t>(row)];
-        if (item.kind != BankNavRow::Kind::Bank || item.bankVecIndex < 0)
-            return;
-        const auto &banks = manager_.banks();
-        if (item.bankVecIndex >= static_cast<int>(banks.size()) || banks[static_cast<size_t>(item.bankVecIndex)].readOnly)
-            return;
-        cb_.onDeleteUserBank(item.id);
+        const auto bankId = bank->id;
+        cb_.onDeleteUserBank(bankId);
+        if (filter_.bankId == bankId)
+            filter_.bankId.clear();
         reload();
     }
 
@@ -721,13 +793,18 @@ private:
         auto *aw = new juce::AlertWindow("New Stage Setlist / Playlist", "Enter playlist name:",
                                          juce::MessageBoxIconType::NoIcon, this);
         aw->addTextEditor("name", "Live Set 1", "Name:");
-        aw->addButton("Create", 1);
-        aw->addButton("Cancel", 0);
-        aw->enterModalState(true, juce::ModalCallbackFunction::create([this, aw, safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
-            if (res == 1 && safe != nullptr) {
-                manager_.createPlaylist(aw->getTextEditorContents("name").trim());
-                rebuildBankRows();
-            }
+        aw->addButton("Create", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([this,
+            safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
+            safe = juce::Component::SafePointer<PatchBrowserComponent>(this)](int res) {
+            if (res != 1 || safe == nullptr || safeAw == nullptr)
+                return;
+            const auto name = safeAw->getTextEditorContents("name").trim();
+            if (name.isEmpty())
+                return;
+            manager_.createPlaylist(name);
+            rebuildBankRows();
         }), true);
     }
 
@@ -740,11 +817,12 @@ private:
     PatchRecord selectedPatch_;
     juce::String currentUri_;
     bool currentDirty_ = false;
+    bool favoritesViaNav_ = false;
 
     BankListModel bankModel_;
     juce::ListBox bankList_{"Banks"}, patchList_{"Patches"};
     juce::TextButton closeBtn_, favOnlyBtn_, hideDupBtn_, auditionBtn_;
-    juce::TextButton bankUpBtn_, bankDownBtn_, addBankBtn_, addPlaylistBtn_, renBankBtn_, delBankBtn_;
+    juce::TextButton bankUpBtn_, bankDownBtn_, addBankBtn_, addPlaylistBtn_, renBankBtn_, dupBankBtn_, delBankBtn_;
     juce::TextEditor searchBox_, nameEdit_, authorEdit_, notesEdit_, tagsEdit_;
     juce::ComboBox catBox_, tagBox_, saveCatBox_;
     juce::TextButton saveMetaBtn_, favToggleBtn_, setDefaultBtn_, addToPlBtn_;

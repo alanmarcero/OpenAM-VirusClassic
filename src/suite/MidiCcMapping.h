@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // MIDI changes the runtime value. The host parameter retains its value and automation.
@@ -21,6 +22,8 @@
 class MidiCcMapping
 {
 public:
+    struct Entry;
+
     struct MappingInfo
     {
         juce::String paramId;
@@ -42,34 +45,47 @@ public:
             auto *raw = state.getRawParameterValue(ranged->paramID);
             if (raw == nullptr)
                 continue;
-            auto entry = std::make_unique<Entry>(*ranged, *raw);
+            auto entry = std::unique_ptr<Entry>(new Entry(*ranged, *raw));
             byId_.emplace(ranged->paramID, entry.get());
             byRaw_.emplace(raw, entry.get());
             entries_.push_back(std::move(entry));
         }
     }
 
-    float valueFor(const std::atomic<float> *raw) const noexcept
+    const Entry *findEntry(const std::atomic<float> *raw) const noexcept
     {
         if (raw == nullptr)
-            return 0.0f;
+            return nullptr;
         const auto found = byRaw_.find(raw);
-        if (found != byRaw_.end())
-            return found->second->effectiveValue();
-        return raw->load();
+        return found != byRaw_.end() ? found->second : nullptr;
+    }
+
+    const Entry *findEntry(juce::StringRef id) const noexcept
+    {
+        return find(id);
+    }
+
+    float valueFor(const Entry *entry, const std::atomic<float> *raw = nullptr) const noexcept
+    {
+        if (entry != nullptr)
+            return entry->effectiveValue();
+        return raw != nullptr ? raw->load(std::memory_order_relaxed) : 0.0f;
+    }
+
+    float valueFor(const std::atomic<float> *raw) const noexcept
+    {
+        return valueFor(findEntry(raw), raw);
     }
 
     float valueFor(juce::StringRef id) const noexcept
     {
-        if (const auto *entry = find(id))
-            return entry->effectiveValue();
-        return 0.0f;
+        return valueFor(find(id));
     }
 
     void assignCc(juce::StringRef id, int cc) noexcept
     {
         if (auto *entry = find(id)) {
-            entry->binding.store({std::clamp(cc, -1, 127), kUnsetValue});
+            entry->binding.store({std::clamp(cc, -1, 127), kUnsetValue}, std::memory_order_release);
             revision_.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -78,9 +94,9 @@ public:
     {
         if (auto *entry = find(id)) {
             entry->range.store({
-                std::clamp(minNorm, 0.0f, 1.0f),
-                std::clamp(maxNorm, 0.0f, 1.0f),
-                std::clamp(curve, -1.0f, 1.0f),
+                clampFinite(minNorm, 0.0f, 1.0f, 0.0f),
+                clampFinite(maxNorm, 0.0f, 1.0f, 1.0f),
+                clampFinite(curve, -1.0f, 1.0f, 0.0f),
                 invert
             });
             revision_.fetch_add(1, std::memory_order_relaxed);
@@ -90,7 +106,7 @@ public:
     int assignment(juce::StringRef id) const noexcept
     {
         if (const auto *entry = find(id))
-            return entry->binding.load().cc;
+            return entry->binding.load(std::memory_order_acquire).cc;
         return -1;
     }
 
@@ -99,7 +115,7 @@ public:
         if (cc < 0 || cc > 127)
             return false;
         return std::any_of(entries_.begin(), entries_.end(), [cc](const auto &entry) {
-            return entry->binding.load().cc == cc;
+            return entry->binding.load(std::memory_order_relaxed).cc == cc;
         });
     }
 
@@ -146,16 +162,20 @@ public:
             return false;
 
         // Capture Wiggle-to-Learn target atomically on audio thread if armed.
-        const int learnIdx = learnIndex_.exchange(-1, std::memory_order_acq_rel);
-        if (learnIdx >= 0 && learnIdx < static_cast<int>(entries_.size())) {
-            entries_[static_cast<size_t>(learnIdx)]->binding.store({cc, kUnsetValue});
-            revision_.fetch_add(1, std::memory_order_relaxed);
+        if (learnIndex_.load(std::memory_order_acquire) >= 0) {
+            const int learnIdx = learnIndex_.exchange(-1, std::memory_order_acq_rel);
+            if (learnIdx >= 0 && learnIdx < static_cast<int>(entries_.size())) {
+                entries_[static_cast<size_t>(learnIdx)]->binding.store({cc, kUnsetValue}, std::memory_order_release);
+                revision_.fetch_add(1, std::memory_order_relaxed);
+            }
         }
 
         const float rawNorm = static_cast<float>(std::clamp(value, 0, 127)) / 127.0f;
         bool applied = false;
         for (const auto &entry : entries_) {
-            auto binding = entry->binding.load();
+            if (entry->binding.load(std::memory_order_relaxed).cc != cc)
+                continue;
+            auto binding = entry->binding.load(std::memory_order_acquire);
             if (binding.cc != cc)
                 continue;
             // Per unified parameter-locking contract, locked params resist preset/SysEx/randomize but allow live MIDI CC.
@@ -167,7 +187,8 @@ public:
                 shaped = std::pow(std::clamp(shaped, 0.0f, 1.0f), std::pow(2.5f, -rng.curve));
             const float norm = std::clamp(rng.minNorm + shaped * (rng.maxNorm - rng.minNorm), 0.0f, 1.0f);
             const float mapped = entry->parameter.convertFrom0to1(norm);
-            if (entry->binding.compare_exchange_strong(binding, {cc, mapped})) {
+            if (entry->binding.compare_exchange_strong(binding, {cc, mapped},
+                                                       std::memory_order_acq_rel, std::memory_order_relaxed)) {
                 entry->overrideDirty.store(true, std::memory_order_release);
                 applied = true;
             }
@@ -181,12 +202,15 @@ public:
 
     // Audio-thread lock-free drain of CC-overridden parameters since last drain.
     template <typename CallbackFn>
-    void drainDirtyOverrides(CallbackFn &&fn) noexcept
+    void drainDirtyOverrides(CallbackFn &&fn)
+        noexcept(noexcept(fn(std::declval<const juce::String &>(), 0.0f)))
     {
         for (const auto &entry : entries_) {
-            if (!entry->overrideDirty.exchange(false, std::memory_order_acq_rel))
+            if (!entry->overrideDirty.load(std::memory_order_acquire)
+                || !entry->overrideDirty.exchange(false, std::memory_order_acq_rel)) {
                 continue;
-            const float v = entry->binding.load().value;
+            }
+            const float v = entry->binding.load(std::memory_order_acquire).value;
             if (std::isfinite(v))
                 fn(entry->parameter.paramID, v);
         }
@@ -209,11 +233,14 @@ public:
         revision_.fetch_add(1, std::memory_order_relaxed);
     }
 
+    bool isLocked(const Entry *entry) const noexcept
+    {
+        return entry != nullptr && entry->locked.load(std::memory_order_relaxed);
+    }
+
     bool isLocked(juce::StringRef id) const noexcept
     {
-        if (const auto *entry = find(id))
-            return entry->locked.load(std::memory_order_relaxed);
-        return false;
+        return isLocked(find(id));
     }
 
     void setLocked(juce::StringRef id, bool locked) noexcept
@@ -236,7 +263,7 @@ public:
         std::vector<MappingInfo> out;
         out.reserve(entries_.size());
         for (const auto &e : entries_) {
-            const int cc = e->binding.load().cc;
+            const int cc = e->binding.load(std::memory_order_acquire).cc;
             if (assignedOnly && cc < 0)
                 continue;
             const auto r = e->range.load();
@@ -264,7 +291,7 @@ public:
         juce::ValueTree mappings("MidiCcMappings");
         juce::ValueTree lockedParams("LockedParams");
         for (const auto &entry : entries_) {
-            const int cc = entry->binding.load().cc;
+            const int cc = entry->binding.load(std::memory_order_acquire).cc;
             if (cc >= 0) {
                 const auto r = entry->range.load();
                 juce::ValueTree mapping("Mapping");
@@ -295,28 +322,17 @@ public:
     void restoreState(const juce::ValueTree &state)
     {
         for (const auto &entry : entries_) {
-            entry->binding.store({-1, kUnsetValue});
+            entry->binding.store({-1, kUnsetValue}, std::memory_order_release);
             entry->range.store({0.0f, 1.0f, 0.0f, false});
+            entry->overrideDirty.store(false, std::memory_order_relaxed);
             entry->locked.store(false, std::memory_order_relaxed);
         }
-        for (const auto &mapping : state.getChildWithName("MidiCcMappings")) {
-            if (!mapping.hasType("Mapping"))
-                continue;
-            const int cc = mapping.getProperty("cc", -1);
-            if (cc < 0 || cc > 127)
-                continue;
-            const auto id = mapping.getProperty("id").toString();
-            assignCc(id, cc);
-            const float mn = static_cast<float>(static_cast<double>(mapping.getProperty("min", 0.0)));
-            const float mx = static_cast<float>(static_cast<double>(mapping.getProperty("max", 1.0)));
-            const bool inv = static_cast<bool>(mapping.getProperty("invert", false));
-            const float crv = static_cast<float>(static_cast<double>(mapping.getProperty("curve", 0.0)));
-            setMappingRange(id, mn, mx, inv, crv);
-        }
+        applyMappingsFromTree(state);
         for (const auto &lockedEntry : state.getChildWithName("LockedParams")) {
             if (!lockedEntry.hasType("Param"))
                 continue;
-            setLocked(lockedEntry.getProperty("id").toString(), true);
+            if (auto *entry = find(lockedEntry.getProperty("id").toString()))
+                entry->locked.store(true, std::memory_order_relaxed);
         }
         revision_.fetch_add(1, std::memory_order_relaxed);
     }
@@ -341,23 +357,11 @@ public:
         if (!tree.isValid())
             return false;
         for (const auto &entry : entries_) {
-            entry->binding.store({-1, kUnsetValue});
+            entry->binding.store({-1, kUnsetValue}, std::memory_order_release);
             entry->range.store({0.0f, 1.0f, 0.0f, false});
+            entry->overrideDirty.store(false, std::memory_order_relaxed);
         }
-        for (const auto &mapping : tree.getChildWithName("MidiCcMappings")) {
-            if (!mapping.hasType("Mapping"))
-                continue;
-            const int cc = mapping.getProperty("cc", -1);
-            if (cc < 0 || cc > 127)
-                continue;
-            const auto id = mapping.getProperty("id").toString();
-            assignCc(id, cc);
-            setMappingRange(id,
-                            static_cast<float>(static_cast<double>(mapping.getProperty("min", 0.0))),
-                            static_cast<float>(static_cast<double>(mapping.getProperty("max", 1.0))),
-                            static_cast<bool>(mapping.getProperty("invert", false)),
-                            static_cast<float>(static_cast<double>(mapping.getProperty("curve", 0.0))));
-        }
+        applyMappingsFromTree(tree);
         revision_.fetch_add(1, std::memory_order_relaxed);
         processor_.updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
         return true;
@@ -388,7 +392,7 @@ public:
         if (entry == nullptr)
             return false;
         const int cc = selection - firstId - 1;
-        if (entry->binding.load().cc != cc) {
+        if (entry->binding.load(std::memory_order_acquire).cc != cc) {
             assignCc(id, cc);
             processor_.updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
         }
@@ -526,18 +530,22 @@ public:
         aw->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
         aw->enterModalState(true,
-            juce::ModalCallbackFunction::create([this, aw, paramId = std::move(id),
+            juce::ModalCallbackFunction::create([this, paramId = std::move(id),
+                                                 safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
                                                  safe = juce::Component::SafePointer<juce::Component>(&anchor)](int res) {
-                if (res != 1 || safe == nullptr)
+                if (res != 1 || safe == nullptr || safeAw == nullptr)
                     return;
                 auto *e = find(paramId);
                 if (e == nullptr)
                     return;
-                const auto txt = aw->getTextEditorContents("val").trim();
+                const auto txt = safeAw->getTextEditorContents("val").trim();
                 if (txt.isEmpty())
                     return;
+                const float rawVal = txt.getFloatValue();
+                if (!std::isfinite(rawVal))
+                    return;
                 const auto rng = e->parameter.getNormalisableRange();
-                const float parsed = std::clamp(txt.getFloatValue(), rng.start, rng.end);
+                const float parsed = std::clamp(rawVal, rng.start, rng.end);
                 setNormalizedParam(*e, e->parameter.convertTo0to1(parsed));
             }),
             true);
@@ -574,7 +582,7 @@ public:
         menu.addItem(4, "Copy Value");
         menu.addItem(5, "Paste Value", hasCopiedNorm_);
 
-        auto opts = juce::PopupMenu::Options().withTargetComponent(&anchor);
+        auto opts = juce::PopupMenu::Options().withTargetComponent(&anchor).withDeletionCheck(anchor);
         if (!targetScreenArea.isEmpty())
             opts = opts.withTargetScreenArea(targetScreenArea);
 
@@ -627,7 +635,7 @@ public:
         menu.addSubMenu("Lock Param", lockSub);
         menu.addSubMenu("CC Assignment", ccSub);
         menu.addSubMenu("Value", valSub);
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor).withDeletionCheck(anchor),
             [this, paramIds = std::move(ids), values = std::move(valueItems),
              safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
                 if (safe == nullptr || selection <= 0)
@@ -656,12 +664,12 @@ public:
         int option = 1;
         for (const auto &entry : entries_) {
             auto label = entry->parameter.getName(128);
-            const int cc = entry->binding.load().cc;
+            const int cc = entry->binding.load(std::memory_order_acquire).cc;
             if (cc >= 0)
                 label += " (CC " + juce::String(cc) + ")";
             menu.addItem(option++, label);
         }
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor).withDeletionCheck(anchor),
             [this, safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
                 if (safe != nullptr && selection > 0 && selection <= static_cast<int>(entries_.size()))
                     showMenu(entries_[static_cast<size_t>(selection - 1)]->parameter.paramID, *safe);
@@ -685,16 +693,51 @@ private:
         bool invert = false;
     };
 
+    struct AtomicCcRange
+    {
+        static_assert(std::atomic<float>::is_always_lock_free);
+        static_assert(std::atomic<bool>::is_always_lock_free);
+
+        void store(const CcRange &r) noexcept
+        {
+            minNorm.store(r.minNorm, std::memory_order_relaxed);
+            maxNorm.store(r.maxNorm, std::memory_order_relaxed);
+            curve.store(r.curve, std::memory_order_relaxed);
+            invert.store(r.invert, std::memory_order_release);
+        }
+
+        CcRange load() const noexcept
+        {
+            const bool inv = invert.load(std::memory_order_acquire);
+            return {
+                minNorm.load(std::memory_order_relaxed),
+                maxNorm.load(std::memory_order_relaxed),
+                curve.load(std::memory_order_relaxed),
+                inv
+            };
+        }
+
+        std::atomic<float> minNorm{0.0f};
+        std::atomic<float> maxNorm{1.0f};
+        std::atomic<float> curve{0.0f};
+        std::atomic<bool> invert{false};
+    };
+
     static_assert(std::atomic<Binding>::is_always_lock_free);
 
-    struct Entry final : juce::AudioProcessorParameter::Listener
+public:
+    struct Entry final : private juce::AudioProcessorParameter::Listener
     {
+        ~Entry() override { parameter.removeListener(this); }
+
+    private:
+        friend class MidiCcMapping;
+
         Entry(juce::RangedAudioParameter &param, const std::atomic<float> &host)
             : parameter(param), raw(host)
         {
             parameter.addListener(this);
         }
-        ~Entry() override { parameter.removeListener(this); }
 
         void parameterValueChanged(int, float) override { clearOverride(); }
         void parameterGestureChanged(int, bool starting) override
@@ -705,24 +748,52 @@ private:
 
         void clearOverride() noexcept
         {
-            auto previous = binding.load();
+            auto previous = binding.load(std::memory_order_acquire);
             while (std::isfinite(previous.value)
-                   && !binding.compare_exchange_weak(previous, {previous.cc, kUnsetValue})) {}
+                   && !binding.compare_exchange_weak(previous, {previous.cc, kUnsetValue},
+                                                     std::memory_order_acq_rel, std::memory_order_acquire)) {}
         }
 
         float effectiveValue() const noexcept
         {
-            const float value = binding.load().value;
-            return std::isfinite(value) ? value : raw.load();
+            const float value = binding.load(std::memory_order_acquire).value;
+            return std::isfinite(value) ? value : raw.load(std::memory_order_relaxed);
         }
 
         juce::RangedAudioParameter &parameter;
         const std::atomic<float> &raw;
         std::atomic<Binding> binding{Binding{}};
-        std::atomic<CcRange> range{CcRange{}};
+        AtomicCcRange range{};
         std::atomic<bool> locked{false};
         std::atomic<bool> overrideDirty{false};
     };
+
+private:
+    static float clampFinite(float v, float lo, float hi, float fallback) noexcept
+    {
+        return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
+    }
+
+    void applyMappingsFromTree(const juce::ValueTree &tree)
+    {
+        for (const auto &mapping : tree.getChildWithName("MidiCcMappings")) {
+            if (!mapping.hasType("Mapping"))
+                continue;
+            const int cc = mapping.getProperty("cc", -1);
+            if (cc < 0 || cc > 127)
+                continue;
+            auto *entry = find(mapping.getProperty("id").toString());
+            if (entry == nullptr)
+                continue;
+            entry->range.store({
+                clampFinite(static_cast<float>(static_cast<double>(mapping.getProperty("min", 0.0))), 0.0f, 1.0f, 0.0f),
+                clampFinite(static_cast<float>(static_cast<double>(mapping.getProperty("max", 1.0))), 0.0f, 1.0f, 1.0f),
+                clampFinite(static_cast<float>(static_cast<double>(mapping.getProperty("curve", 0.0))), -1.0f, 1.0f, 0.0f),
+                static_cast<bool>(mapping.getProperty("invert", false))
+            });
+            entry->binding.store({cc, kUnsetValue}, std::memory_order_release);
+        }
+    }
 
     void setNormalizedParam(Entry &entry, float norm01)
     {

@@ -4,6 +4,7 @@
 #include <juce_core/juce_core.h>
 #include <array>
 #include <functional>
+#include <memory>
 
 namespace suite
 {
@@ -50,31 +51,13 @@ public:
     template <typename CaptureFn, typename ApplyFn>
     void copyAtoB(CaptureFn &&captureCurrent, ApplyFn &&applyState)
     {
-        if (active_ == 0) {
-            const auto a = captureCurrent();
-            slots_[0] = a;
-            slots_[1] = a;
-            return;
-        }
-        if (slots_[0].getSize() == 0)
-            slots_[0] = captureCurrent();
-        slots_[1] = slots_[0];
-        applyState(slots_[1]);
+        copySlot(0, 1, captureCurrent, applyState);
     }
 
     template <typename CaptureFn, typename ApplyFn>
     void copyBtoA(CaptureFn &&captureCurrent, ApplyFn &&applyState)
     {
-        if (active_ == 1) {
-            const auto b = captureCurrent();
-            slots_[1] = b;
-            slots_[0] = b;
-            return;
-        }
-        if (slots_[1].getSize() == 0)
-            slots_[1] = captureCurrent();
-        slots_[0] = slots_[1];
-        applyState(slots_[0]);
+        copySlot(1, 0, captureCurrent, applyState);
     }
 
     std::unique_ptr<juce::XmlElement> toXml() const
@@ -97,13 +80,27 @@ public:
         slots_[1].reset();
         const auto a = xml->getStringAttribute("slotA");
         const auto b = xml->getStringAttribute("slotB");
-        if (a.isNotEmpty())
-            slots_[0].fromBase64Encoding(a);
-        if (b.isNotEmpty())
-            slots_[1].fromBase64Encoding(b);
+        if (a.isNotEmpty() && !slots_[0].fromBase64Encoding(a))
+            slots_[0].reset();
+        if (b.isNotEmpty() && !slots_[1].fromBase64Encoding(b))
+            slots_[1].reset();
     }
 
 private:
+    template <typename CaptureFn, typename ApplyFn>
+    void copySlot(int src, int dst, CaptureFn &&captureCurrent, ApplyFn &&applyState)
+    {
+        const auto s = static_cast<size_t>(src);
+        const auto d = static_cast<size_t>(dst);
+        if (active_ == src || slots_[s].getSize() == 0) {
+            const auto cur = captureCurrent();
+            slots_[s] = cur;
+            slots_[d] = cur;
+            return;
+        }
+        slots_[d] = slots_[s];
+        applyState(slots_[d]);
+    }
     std::array<juce::MemoryBlock, 2> slots_{};
     int active_ = 0;
 };

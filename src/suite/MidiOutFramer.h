@@ -4,6 +4,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <type_traits>
+#include <utility>
 
 namespace suite
 {
@@ -19,6 +22,8 @@ template <size_t MaxSysexBytes = 8192>
 class MidiOutFramer final
 {
     static_assert(MaxSysexBytes >= 16, "MaxSysexBytes must be >= 16");
+    static_assert(MaxSysexBytes <= static_cast<size_t>(std::numeric_limits<int>::max()),
+                  "MaxSysexBytes must fit in int");
 
 public:
     void reset() noexcept
@@ -37,7 +42,8 @@ public:
     // Pushes one raw MIDI wire byte. Invokes emit(const uint8_t* data, int numBytes, int samplePos)
     // whenever a complete MIDI message is formed.
     template <typename EmitFn>
-    void pushByte(uint8_t b, int samplePos, EmitFn &&emit) noexcept
+    void pushByte(uint8_t b, int samplePos, EmitFn &&emit)
+        noexcept(std::is_nothrow_invocable_v<EmitFn &, const uint8_t *, int, int>)
     {
         // System Realtime (0xF8..0xFF): 1-byte, may interleave inside SysEx or channel messages.
         if (b >= 0xF8) {
@@ -50,14 +56,15 @@ public:
         if (b == 0xF7) {
             if (!inSysex_)
                 return;
-            const bool overflow = sysexOverflow_;
-            if (!overflow && sysexLen_ < MaxSysexBytes) {
-                sysexBuf_[sysexLen_++] = 0xF7;
-                emit(sysexBuf_.data(), static_cast<int>(sysexLen_), samplePos);
-            }
+            const bool emitSysex = !sysexOverflow_ && sysexLen_ < MaxSysexBytes;
+            const int len = emitSysex ? static_cast<int>(sysexLen_ + 1) : 0;
+            if (emitSysex)
+                sysexBuf_[sysexLen_] = 0xF7;
             inSysex_ = false;
             sysexOverflow_ = false;
             sysexLen_ = 0;
+            if (emitSysex)
+                emit(std::as_const(sysexBuf_).data(), len, samplePos);
             return;
         }
 
@@ -94,8 +101,8 @@ public:
             expectedLen_ = expectedMessageLength(b);
             if (expectedLen_ == 1) {
                 const uint8_t single = b;
-                emit(&single, 1, samplePos);
                 expectedLen_ = 0;
+                emit(&single, 1, samplePos);
                 return;
             }
             if (expectedLen_ > 1) {
@@ -133,15 +140,17 @@ public:
             msgBuf_[msgLen_++] = b;
 
         if (expectedLen_ > 0 && msgLen_ >= expectedLen_) {
-            emit(msgBuf_.data(), static_cast<int>(expectedLen_), samplePos);
+            const int len = static_cast<int>(expectedLen_);
             msgLen_ = 0;
             if (runningStatus_ == 0)
                 expectedLen_ = 0;
+            emit(std::as_const(msgBuf_).data(), len, samplePos);
         }
     }
 
     template <typename EmitFn>
-    void pushBytes(const uint8_t *data, size_t count, int samplePos, EmitFn &&emit) noexcept
+    void pushBytes(const uint8_t *data, size_t count, int samplePos, EmitFn &&emit)
+        noexcept(std::is_nothrow_invocable_v<EmitFn &, const uint8_t *, int, int>)
     {
         if (data == nullptr || count == 0)
             return;
@@ -151,15 +160,18 @@ public:
 
     // Convenience helper for JUCE juce::MidiBuffer (uses raw-byte addEvent to avoid MidiMessage heap alloc).
     template <typename MidiBufferT>
-    void pushByteToMidiBuffer(uint8_t b, int samplePos, MidiBufferT &midiOut) noexcept
+    void pushByteToMidiBuffer(uint8_t b, int samplePos, MidiBufferT &midiOut)
+        noexcept(noexcept(std::declval<MidiBufferT &>().addEvent(std::declval<const uint8_t *>(), 0, 0)))
     {
-        pushByte(b, samplePos, [&midiOut](const uint8_t *raw, int len, int pos) noexcept {
+        pushByte(b, samplePos, [&midiOut](const uint8_t *raw, int len, int pos)
+            noexcept(noexcept(std::declval<MidiBufferT &>().addEvent(std::declval<const uint8_t *>(), 0, 0))) {
             midiOut.addEvent(raw, len, pos);
         });
     }
 
     template <typename MidiBufferT>
-    void pushBytesToMidiBuffer(const uint8_t *data, size_t count, int samplePos, MidiBufferT &midiOut) noexcept
+    void pushBytesToMidiBuffer(const uint8_t *data, size_t count, int samplePos, MidiBufferT &midiOut)
+        noexcept(noexcept(std::declval<MidiBufferT &>().addEvent(std::declval<const uint8_t *>(), 0, 0)))
     {
         if (data == nullptr || count == 0)
             return;

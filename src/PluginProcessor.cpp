@@ -7,6 +7,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
+#include <map>
+#include <utility>
 
 namespace {
 
@@ -17,6 +20,25 @@ constexpr const char* kBankNames[9] = {
 };
 
 constexpr char kBankLetters[9] = { 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'M' };
+constexpr juce::int64 kMaxSysexFileBytes = 16LL * 1024LL * 1024LL;
+constexpr size_t kMidiOutReserveBytes = 16384u;
+constexpr size_t kMidiBufferEventOverhead = 16u;
+constexpr size_t kSysRamGlobalBase = 0x2400u;
+constexpr size_t kSysRamModeOff = 0x7F02u; // Live OS 4.90 mode: 0=Single, 1=MultiSingle, 2=Multi
+
+uint8_t readSysRamPageCMode(const virusclassic::VirusClassicBoard& board) noexcept {
+    if (!board.isBooted() || board.sysRam.size() <= kSysRamModeOff)
+        return 0u;
+    return static_cast<uint8_t>(board.sysRam[kSysRamModeOff] & 0x7Fu);
+}
+
+void removeOwnedTempDir(const juce::File& dir) {
+    if (!dir.isDirectory())
+        return;
+    const auto tempRoot = juce::File::getSpecialLocation(juce::File::tempDirectory);
+    if (dir.isAChildOf(tempRoot) && !dir.isSymbolicLink())
+        dir.deleteRecursively();
+}
 
 juce::String formatRomSummary(const virusclassic::VirusClassicRomImage& rom) {
     if (!rom.valid)
@@ -28,7 +50,183 @@ juce::String formatRomSummary(const virusclassic::VirusClassicRomImage& rom) {
     return origin + tag + " | CRC32 " + crcHex + " | SHA1 " + sha + "...";
 }
 
+bool tryGetDistinctStereoBus(juce::AudioProcessor& proc, juce::AudioBuffer<float>& buffer, int busIndex,
+                             std::initializer_list<const float*> used, float*& outL, float*& outR) {
+    outL = nullptr;
+    outR = nullptr;
+    if (proc.getBusCount(false) <= busIndex)
+        return false;
+    const auto* bus = proc.getBus(false, busIndex);
+    if (bus == nullptr || !bus->isEnabled())
+        return false;
+    auto busBuf = proc.getBusBuffer(buffer, false, busIndex);
+    if (busBuf.getNumChannels() < 2)
+        return false;
+    float* const p0 = busBuf.getWritePointer(0);
+    float* const p1 = busBuf.getWritePointer(1);
+    if (p0 == nullptr || p1 == nullptr || p0 == p1)
+        return false;
+    for (const float* u : used) {
+        if (p0 == u || p1 == u)
+            return false;
+    }
+    outL = p0;
+    outR = p1;
+    return true;
+}
+
+bool isSafeLeafToken(const juce::String& leaf) {
+    return leaf.isNotEmpty() && leaf != "." && leaf != ".." &&
+           !leaf.containsChar('/') && !leaf.containsChar('\\') && !leaf.containsChar('\0');
+}
+
+juce::String sanitizeNewLeafName(const juce::String& raw) {
+    const auto trimmed = raw.trim();
+    if (trimmed.isEmpty() || trimmed == "." || trimmed == "..")
+        return {};
+    const auto legal = juce::File::createLegalFileName(trimmed).trim();
+    return isSafeLeafToken(legal) ? legal : juce::String();
+}
+
+// Rejects any bankId that does not map directly to a single legal child folder inside root.
+juce::File resolveSafeUserBankDir(const juce::File& root, const juce::String& bankId) {
+    if (root == juce::File() || root.isSymbolicLink() || !bankId.startsWith("user_"))
+        return {};
+    const auto rawLeaf = bankId.substring(5);
+    if (!isSafeLeafToken(rawLeaf) || rawLeaf != rawLeaf.trim())
+        return {};
+    if (juce::File::createLegalFileName(rawLeaf).trim() != rawLeaf)
+        return {};
+    const auto child = root.getChildFile(rawLeaf);
+    if (!child.isAChildOf(root) || child.getParentDirectory() != root)
+        return {};
+    return child;
+}
+
+juce::File resolveSafeChildFile(const juce::File& dir, const juce::String& fileName) {
+    if (dir == juce::File() || !isSafeLeafToken(fileName))
+        return {};
+    const auto child = dir.getChildFile(fileName);
+    if (!child.isAChildOf(dir) || child.getParentDirectory() != dir)
+        return {};
+    return child;
+}
+
+juce::File makeDefaultUserBanksRoot(const suite::ExtendedSettings& settings, bool& ownsTemp) {
+    if (suite::LastSessionState::isPluginHelperProcess()) {
+        static std::atomic<uint64_t> sCounter{ 1u };
+        const uint64_t seq = sCounter.fetch_add(1u, std::memory_order_relaxed);
+        const uint64_t rnd = static_cast<uint64_t>(juce::Random::getSystemRandom().nextInt64());
+        ownsTemp = true;
+        return juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("openam_vc_helper_userbanks_" +
+                          juce::String::toHexString(static_cast<juce::int64>(rnd)) + "_" +
+                          juce::String(static_cast<juce::int64>(seq)));
+    }
+    ownsTemp = false;
+    const auto custom = settings.userLibraryDir.trim();
+    if (custom.isNotEmpty() && juce::File::isAbsolutePath(custom))
+        return juce::File(custom);
+    return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+        .getChildFile("Alan Marcero")
+        .getChildFile("OpenAM-VirusClassic")
+        .getChildFile("UserBanks");
+}
+
+bool shouldSkipParamSend(const virusclassic::ParamSpec& spec, bool isMulti, bool isReverbMode) noexcept {
+    if (!isMulti && (spec.page == virusclassic::ParamPage::MultiPartVol ||
+                     spec.page == virusclassic::ParamPage::MultiPartPan))
+        return true;
+    if (virusclassic::isSharedReverbParam(spec) && !isReverbMode)
+        return true;
+    if (virusclassic::isSharedDelayParam(spec) && isReverbMode)
+        return true;
+    return false;
+}
+
+bool shouldSkipRandomizeParam(const virusclassic::ParamSpec& spec) noexcept {
+    if (spec.page == virusclassic::ParamPage::PanelPot ||
+        spec.page == virusclassic::ParamPage::PageC ||
+        spec.page == virusclassic::ParamPage::MultiPartVol ||
+        spec.page == virusclassic::ParamPage::MultiPartPan)
+        return true;
+    return std::strcmp(spec.id, "patch_volume") == 0 ||
+           std::strcmp(spec.id, "transpose") == 0 ||
+           std::strcmp(spec.id, "category1") == 0 ||
+           std::strcmp(spec.id, "category2") == 0 ||
+           std::strcmp(spec.id, "soft_knob1_fn") == 0 ||
+           std::strcmp(spec.id, "soft_knob2_fn") == 0;
+}
+
+void copyHwTelemetry(const virusclassic::VirusClassicBoard::Telemetry& hw,
+                     OpenAMVirusClassicProcessor::UiSnapshot& dst) noexcept {
+    std::memcpy(dst.lcdLine0, hw.lcdLine0, 17);
+    std::memcpy(dst.lcdLine1, hw.lcdLine1, 17);
+    std::memcpy(dst.lcdRaw0, hw.lcdRaw0, 16);
+    std::memcpy(dst.lcdRaw1, hw.lcdRaw1, 16);
+    std::memcpy(dst.lcdCgram, hw.lcdCgram, 64);
+    dst.hasLcdRaw = hw.hasLcdRaw;
+    dst.ledBits = hw.ledBits;
+    dst.lfo1LedPwm = hw.lfo1LedPwm;
+    dst.lfo2LedPwm = hw.lfo2LedPwm;
+    dst.dspPc = hw.dspPc;
+    dst.mcuPc = hw.mcuPc;
+    dst.unknownOps = hw.unknownOps;
+    dst.dspInsns = hw.dspInsns;
+    dst.activeVoices = hw.activeVoices;
+    dst.numBanks = hw.numBanks;
+    dst.romValid = hw.romValid;
+    dst.booted = hw.booted;
+}
+
+void maskBytes7Bit(uint8_t* data, size_t count) noexcept {
+    for (size_t i = 0; i < count; ++i)
+        data[i] = static_cast<uint8_t>(data[i] & 0x7Fu);
+}
+
+bool isOnMessageThread() noexcept {
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    return mm != nullptr && mm->isThisTheMessageThread();
+}
+
+void setParamWithGesture(juce::RangedAudioParameter& param, float rawVal) {
+    const float norm = std::clamp(param.convertTo0to1(rawVal), 0.0f, 1.0f);
+    param.beginChangeGesture();
+    param.setValueNotifyingHost(norm);
+    param.endChangeGesture();
+}
+
 } // namespace
+
+OpenAMVirusClassicProcessor::ScopedParamSync::ScopedParamSync(OpenAMVirusClassicProcessor& owner, uint8_t mode)
+    : owner_(owner) {
+    owner_.paramSyncMutex_.lock();
+    if (owner_.paramSyncDepth_++ == 0) {
+        owner_.paramSyncPendingMode_ = mode;
+        const uint32_t curSeq = owner_.paramSyncSeq_.load(std::memory_order_acquire);
+        const uint32_t consumedSeq = owner_.lastConsumedSyncSeq_.load(std::memory_order_acquire);
+        const bool unconsumed = (curSeq != consumedSeq);
+        const bool prevWasFlush = (owner_.paramSyncMode_.load(std::memory_order_acquire) == kSyncModeFlush);
+        if (!unconsumed || prevWasFlush) {
+            const int fillVal = (unconsumed && prevWasFlush) ? kUnsetLastSent : kKeepLastSent;
+            const size_t n = owner_.paramSpecList_.size();
+            for (size_t i = 0; i < n; ++i)
+                owner_.syncSnapshotVals_[i].store(fillVal, std::memory_order_relaxed);
+        }
+        owner_.paramSyncSeq_.fetch_add(1u, std::memory_order_seq_cst);
+        return;
+    }
+    if (mode == kSyncModeFlush)
+        owner_.paramSyncPendingMode_ = kSyncModeFlush;
+}
+
+OpenAMVirusClassicProcessor::ScopedParamSync::~ScopedParamSync() {
+    if (--owner_.paramSyncDepth_ == 0) {
+        owner_.paramSyncMode_.store(owner_.paramSyncPendingMode_, std::memory_order_release);
+        owner_.paramSyncSeq_.fetch_add(1u, std::memory_order_seq_cst);
+    }
+    owner_.paramSyncMutex_.unlock();
+}
 
 OpenAMVirusClassicProcessor::OpenAMVirusClassicProcessor()
     : AudioProcessor(BusesProperties()
@@ -38,49 +236,75 @@ OpenAMVirusClassicProcessor::OpenAMVirusClassicProcessor()
                          .withInput("EXT IN", juce::AudioChannelSet::stereo(), false)),
       apvts_(*this, nullptr, "OpenAMVirusClassicState", virusclassic::createParameterLayout()),
       midiCc_(apvts_),
+      bankCache_(static_cast<size_t>(kNumHwBanks) * kBankBytes, 0u),
+      board_(std::make_unique<virusclassic::VirusClassicBoard>()),
       lastSession_(*this, "OpenAM-VirusClassic") {
     for (auto& sw : isPanelSwitchDown)
         sw.store(false, std::memory_order_relaxed);
+    for (auto& pk : outPeakNow_)
+        pk.store(0.0f, std::memory_order_relaxed);
 
     const auto& specs = virusclassic::paramSpecs();
     paramSpecList_.reserve(specs.size());
     paramRawList_.reserve(specs.size());
-    lastSentParamVal_.assign(specs.size(), -9999);
-    for (const auto& s : specs) {
+    paramCcEntryList_.reserve(specs.size());
+    lastSentParamVal_.assign(specs.size(), kUnsetLastSent);
+    adoptScratch_.assign(specs.size(), kUnsetLastSent);
+    syncSnapshotVals_ = std::make_unique<std::atomic<int>[]>(specs.size());
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const auto& s = specs[i];
+        auto* raw = apvts_.getRawParameterValue(s.id);
         paramSpecList_.push_back(&s);
-        paramRawList_.push_back(apvts_.getRawParameterValue(s.id));
+        paramRawList_.push_back(raw);
+        paramCcEntryList_.push_back(midiCc_.findEntry(raw));
+        syncSnapshotVals_[i].store(kKeepLastSent, std::memory_order_relaxed);
+        if (std::strcmp(s.id, "delay_rev_mode") == 0)
+            delayRevModeIdx_ = static_cast<int>(i);
+        if (std::strcmp(s.id, "output_select") == 0)
+            outputSelectIdx_ = static_cast<int>(i);
     }
 
-    extSettings_.loadDefaults("OpenAM-VirusClassic");
-    applyExtendedSettings(extSettings_);
+    if (wrapperType != wrapperType_Undefined && !suite::LastSessionState::isPluginHelperProcess())
+        extSettings_.loadDefaults("OpenAM-VirusClassic");
+    userBanksRoot_ = makeDefaultUserBanksRoot(extSettings_, ownsTempUserBanksRoot_);
+    midiOut_.ensureSize(kMidiOutReserveBytes);
+    const auto initialSettings = extSettings_;
+    applyExtendedSettings(initialSettings);
+    lastTurboMidi_ = extSettings_.rt.turboMidi;
+    midiOutWasEnabled_ = extSettings_.rt.midiOutEnabled;
 
     // Instant-clone the lazily booted bundled Access Virus Classic OS 4.90 Build 061 template (~0.2 ms).
-    {
-        const juce::SpinLock::ScopedLockType guard(boardLock_);
-        board_.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
-        board_.setHostSampleRate(sampleRate_);
-        board_.setTurboMidi(extSettings_.rt.turboMidi);
-        prevDspInsns_ = board_.dsp.totalInsns;
-        prevDspIdle_ = board_.dsp.idleInsns;
-        romSummary_ = formatRomSummary(board_.rom);
-        romSourceLabel_ = "Bundled OS 4.90 Build 061";
-        usingBundledRom_.store(true, std::memory_order_relaxed);
-    }
+    board_->copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+    board_->setHostSampleRate(sampleRate_);
+    board_->setTurboMidi(extSettings_.rt.turboMidi);
+    wireMidiOutCallback(*board_);
+    boardInMultiMode_ = (readSysRamPageCMode(*board_) != 0u);
+    romSummary_ = formatRomSummary(board_->rom);
+    romSourceLabel_ = "Bundled OS 4.90 Build 061";
+    usingBundledRom_.store(true, std::memory_order_relaxed);
+    snapshotAllBanksFromBoard(*board_);
 
     savedEditBuffer_.fill(0);
     captureCurrentEditBuffer(savedEditBuffer_.data());
-    applyEditBufferToApvts(savedEditBuffer_.data(), false);
+    {
+        const ScopedParamSync sync(*this, kSyncModeAdopt);
+        const auto suppress = lastSession_.suppressMarkingDirty();
+        applyEditBufferToApvts(savedEditBuffer_.data(), false);
+        syncGlobalOutputSelectToApvts(*board_);
+    }
     for (size_t i = 0; i < paramRawList_.size(); ++i) {
         if (paramRawList_[i] != nullptr)
             lastSentParamVal_[i] = juce::roundToInt(paramRawList_[i]->load(std::memory_order_relaxed));
     }
+    lastObservedSyncSeq_ = paramSyncSeq_.load(std::memory_order_acquire);
+    lastConsumedSyncSeq_.store(lastObservedSyncSeq_, std::memory_order_release);
     paramsInitialized_ = true;
 
     patchManager_.setDatabaseFile(
         suite::LastSessionState::isPluginHelperProcess()
             ? juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openam_vc_helper_db.json")
             : juce::File());
-    rebuildPatchManagerBanks();
+    rebuildPatchManagerBanksInternal(false);
     forceSyncTelemetryNow();
 
     const juce::MemoryBlock initSnap = capturePatchOnlyState();
@@ -91,20 +315,50 @@ OpenAMVirusClassicProcessor::OpenAMVirusClassicProcessor()
 }
 
 OpenAMVirusClassicProcessor::~OpenAMVirusClassicProcessor() {
+    cancelPendingUpdate();
     lastSession_.shutdown();
+    if (ownsTempUserBanksRoot_)
+        removeOwnedTempDir(userBanksRoot_);
+}
+
+void OpenAMVirusClassicProcessor::wireMidiOutCallback(virusclassic::VirusClassicBoard& target) {
+    target.setMidiOutCallback([this](uint8_t byte) {
+        // Drop MIDI Active Sensing (0xFE) to avoid spamming DAW hosts or failing silent-MIDI checks.
+        if (!captureMidiOut_ || byte == 0xFEu)
+            return;
+        midiOutFramer_.pushByte(byte, midiOutSamplePos_, [this](const uint8_t* data, int len, int pos) {
+            if (data == nullptr || len <= 0)
+                return;
+            const size_t needed = static_cast<size_t>(len) + kMidiBufferEventOverhead;
+            if (midiOutBytesUsed_ + needed > kMidiOutReserveBytes)
+                return;
+            midiOut_.addEvent(data, len, pos);
+            midiOutBytesUsed_ += needed;
+        });
+    });
 }
 
 void OpenAMVirusClassicProcessor::prepareToPlay(double sampleRate, int /*samplesPerBlock*/) {
-    sampleRate_ = (sampleRate > 8000.0 && std::isfinite(sampleRate)) ? sampleRate : 48000.0;
-    dcR_ = static_cast<float>(std::exp(-6.28318530717958647692 * 5.0 / sampleRate_));
-    std::memset(dcX_, 0, sizeof(dcX_));
-    std::memset(dcY_, 0, sizeof(dcY_));
-    limiter_.prepare(sampleRate_);
-    const auto mode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
-    limiter_.setMode(mode);
+    const double sr = (sampleRate > 8000.0 && std::isfinite(sampleRate)) ? sampleRate : 48000.0;
+    atomicSampleRate_.store(sr, std::memory_order_relaxed);
+    suite::SafetyLimiter::Mode mode = suite::SafetyLimiter::Mode::SoftClip;
+    {
+        const juce::SpinLock::ScopedLockType guard(boardLock_);
+        const auto rt = rtSettings_.copyLatest();
+        mode = suite::SafetyLimiter::effectiveMode(rt.limiterMode, rt.zeroLatencyMode);
+        limiter_.prepare(sr);
+        limiter_.setMode(mode);
+        sampleRate_ = sr;
+        dcR_ = static_cast<float>(std::exp(-6.28318530717958647692 * 5.0 / sampleRate_));
+        std::memset(dcX_, 0, sizeof(dcX_));
+        std::memset(dcY_, 0, sizeof(dcY_));
+        midiOutFramer_.reset();
+        midiOut_.clear();
+        midiOut_.ensureSize(kMidiOutReserveBytes);
+        midiOutBytesUsed_ = 0;
+        board_->setHostSampleRate(sampleRate_);
+    }
     setLatencySamples(suite::SafetyLimiter::latencyForMode(mode));
-    const juce::SpinLock::ScopedLockType guard(boardLock_);
-    board_.setHostSampleRate(sampleRate_);
 }
 
 void OpenAMVirusClassicProcessor::reset() {
@@ -113,13 +367,16 @@ void OpenAMVirusClassicProcessor::reset() {
     const juce::SpinLock::ScopedLockType guard(boardLock_);
     std::memset(dcX_, 0, sizeof(dcX_));
     std::memset(dcY_, 0, sizeof(dcY_));
+    midiOutFramer_.reset();
+    midiOut_.clear();
+    midiOutBytesUsed_ = 0;
     releaseTrackedNotesLocked(-1);
     for (uint8_t ch = 0; ch < 16; ++ch) {
         const uint8_t msg[6] = {
             static_cast<uint8_t>(0xB0u | ch), 64u, 0u,
             static_cast<uint8_t>(0xB0u | ch), 123u, 0u
         };
-        board_.pushMidiMessage(msg, sizeof(msg));
+        board_->pushMidiMessage(msg, sizeof(msg));
     }
 }
 
@@ -134,16 +391,37 @@ bool OpenAMVirusClassicProcessor::isBusesLayoutSupported(const BusesLayout& layo
     }
     for (int i = 0; i < layouts.inputBuses.size(); ++i) {
         const auto ch = layouts.inputBuses.getReference(i);
-        if (!ch.isDisabled() && ch != juce::AudioChannelSet::stereo())
+        if (!ch.isDisabled() && ch != juce::AudioChannelSet::stereo() && ch != juce::AudioChannelSet::mono())
             return false;
     }
     return true;
 }
 
 bool OpenAMVirusClassicProcessor::enqueueCmd(const UiCmd& cmd) noexcept {
+    const juce::SpinLock::ScopedLockType prodGuard(cmdProdLock_);
     const auto scope = cmdFifo_.write(1);
     if (scope.blockSize1 < 1)
         return false;
+    cmdRing_[static_cast<size_t>(scope.startIndex1)] = cmd;
+    return true;
+}
+
+bool OpenAMVirusClassicProcessor::enqueueSysex267(const uint8_t frame[267], bool ensureSingleMode) noexcept {
+    if (frame == nullptr)
+        return false;
+    std::array<uint8_t, 267> copy{};
+    std::memcpy(copy.data(), frame, copy.size());
+    const juce::SpinLock::ScopedLockType prodGuard(cmdProdLock_);
+    if (cmdFifo_.getFreeSpace() < 1)
+        return false;
+    if (!sysexRing_.push(copy))
+        return false;
+    const auto scope = cmdFifo_.write(1);
+    if (scope.blockSize1 < 1)
+        return false;
+    UiCmd cmd;
+    cmd.type = UiCmd::Type::SendPendingSysex;
+    cmd.a = ensureSingleMode ? 1u : 0u;
     cmdRing_[static_cast<size_t>(scope.startIndex1)] = cmd;
     return true;
 }
@@ -154,43 +432,44 @@ void OpenAMVirusClassicProcessor::trackHeldNote(int channel, int note, bool isOn
     const size_t ch = static_cast<size_t>(channel & 0x0F);
     if (note < 64) {
         const uint64_t mask = 1ULL << static_cast<uint64_t>(note);
-        if (isOn) activeNotesChLo_[ch] |= mask;
-        else      activeNotesChLo_[ch] &= ~mask;
+        activeNotesChLo_[ch] = isOn ? (activeNotesChLo_[ch] | mask) : (activeNotesChLo_[ch] & ~mask);
         uint64_t any = 0;
-        for (uint64_t m : activeNotesChLo_) any |= m;
+        for (uint64_t m : activeNotesChLo_)
+            any |= m;
         heldNotesLo.store(any, std::memory_order_relaxed);
         return;
     }
     const uint64_t mask = 1ULL << static_cast<uint64_t>(note - 64);
-    if (isOn) activeNotesChHi_[ch] |= mask;
-    else      activeNotesChHi_[ch] &= ~mask;
+    activeNotesChHi_[ch] = isOn ? (activeNotesChHi_[ch] | mask) : (activeNotesChHi_[ch] & ~mask);
     uint64_t any = 0;
-    for (uint64_t m : activeNotesChHi_) any |= m;
+    for (uint64_t m : activeNotesChHi_)
+        any |= m;
     heldNotesHi.store(any, std::memory_order_relaxed);
 }
 
 void OpenAMVirusClassicProcessor::releaseTrackedNotesLocked(int channelOrNeg1) noexcept {
     const int chStart = (channelOrNeg1 >= 0) ? (channelOrNeg1 & 0x0F) : 0;
-    const int chEnd   = (channelOrNeg1 >= 0) ? chStart : 15;
+    const int chEnd = (channelOrNeg1 >= 0) ? chStart : 15;
     for (int ch = chStart; ch <= chEnd; ++ch) {
         uint64_t lo = activeNotesChLo_[static_cast<size_t>(ch)];
         uint64_t hi = activeNotesChHi_[static_cast<size_t>(ch)];
         for (int n = 0; lo != 0 && n < 64; ++n, lo >>= 1) {
             if (lo & 1ULL) {
                 const uint8_t off[3] = { static_cast<uint8_t>(0x80u | ch), static_cast<uint8_t>(n), 0u };
-                board_.pushMidiMessage(off, 3);
+                board_->pushMidiMessage(off, 3);
             }
         }
         for (int n = 0; hi != 0 && n < 64; ++n, hi >>= 1) {
             if (hi & 1ULL) {
                 const uint8_t off[3] = { static_cast<uint8_t>(0x80u | ch), static_cast<uint8_t>(64 + n), 0u };
-                board_.pushMidiMessage(off, 3);
+                board_->pushMidiMessage(off, 3);
             }
         }
         activeNotesChLo_[static_cast<size_t>(ch)] = 0;
         activeNotesChHi_[static_cast<size_t>(ch)] = 0;
     }
-    uint64_t anyLo = 0, anyHi = 0;
+    uint64_t anyLo = 0;
+    uint64_t anyHi = 0;
     for (int ch = 0; ch < 16; ++ch) {
         anyLo |= activeNotesChLo_[static_cast<size_t>(ch)];
         anyHi |= activeNotesChHi_[static_cast<size_t>(ch)];
@@ -199,34 +478,70 @@ void OpenAMVirusClassicProcessor::releaseTrackedNotesLocked(int channelOrNeg1) n
     heldNotesHi.store(anyHi, std::memory_order_relaxed);
 }
 
-void OpenAMVirusClassicProcessor::sendParamToBoard(const virusclassic::ParamSpec& spec, int value, uint8_t activePart) noexcept {
+void OpenAMVirusClassicProcessor::sendSingleModeIfMultiLocked() noexcept {
+    if (boardInMultiMode_ || readSysRamPageCMode(*board_) != 0u) {
+        uint8_t syx[11]{};
+        const int n = virusclassic::buildParamChangeSysex(
+            virusclassic::ParamPage::PageC, 0x00u, virusclassic::kPageCMode, 0x00u, syx);
+        if (n > 0)
+            board_->pushMidiMessage(syx, static_cast<size_t>(n));
+    }
+    boardInMultiMode_ = false;
+}
+
+void OpenAMVirusClassicProcessor::sendBankAndProgramToBoardLocked(int bank, int prog, bool reassertLocks) noexcept {
+    const uint8_t b = static_cast<uint8_t>(std::clamp(bank, 0, 8));
+    const uint8_t p = static_cast<uint8_t>(prog & 0x7F);
+    if (b < 8u) {
+        sendSingleModeIfMultiLocked();
+        const uint8_t msg[5] = { 0xB0u, 0x20u, b, 0xC0u, p };
+        board_->pushMidiMessage(msg, 5);
+    }
+    if (b == 8u) {
+        const bool alreadyMulti = boardInMultiMode_ && (readSysRamPageCMode(*board_) == 2u);
+        if (!alreadyMulti) {
+            uint8_t syx[11]{};
+            const int n = virusclassic::buildParamChangeSysex(
+                virusclassic::ParamPage::PageC, 0x00u, virusclassic::kPageCMode, 0x02u, syx);
+            if (n > 0)
+                board_->pushMidiMessage(syx, static_cast<size_t>(n));
+        }
+        boardInMultiMode_ = true;
+        const uint8_t pc[2] = { 0xC0u, p };
+        board_->pushMidiMessage(pc, 2);
+    }
+    if (reassertLocks) {
+        pendingReassertLocks_ = true;
+        reassertCursor_ = 0u;
+    }
+}
+
+void OpenAMVirusClassicProcessor::sendParamToBoard(const virusclassic::ParamSpec& spec, int value,
+                                                   uint8_t activePart) noexcept {
     const int clamped = std::clamp(value, spec.minVal, spec.maxVal);
     if (spec.page == virusclassic::ParamPage::PanelPot) {
         if (spec.hwPot >= 0 && spec.hwPot < 32) {
             const uint8_t raw = static_cast<uint8_t>(std::clamp(clamped * 2 + (clamped >= 127 ? 1 : 0), 0, 255));
-            board_.setPotRaw(spec.hwPot, raw);
+            board_->setPotRaw(spec.hwPot, raw);
         }
         return;
     }
     if (spec.page == virusclassic::ParamPage::MultiPartVol) {
         const uint8_t cc[3] = { static_cast<uint8_t>(0xB0u | (spec.index & 0x0Fu)), 7u, static_cast<uint8_t>(clamped & 0x7Fu) };
-        board_.pushMidiMessage(cc, 3);
+        board_->pushMidiMessage(cc, 3);
         return;
     }
     if (spec.page == virusclassic::ParamPage::MultiPartPan) {
         const uint8_t cc[3] = { static_cast<uint8_t>(0xB0u | (spec.index & 0x0Fu)), 10u, static_cast<uint8_t>(clamped & 0x7Fu) };
-        board_.pushMidiMessage(cc, 3);
+        board_->pushMidiMessage(cc, 3);
         return;
     }
+    const uint8_t part = (spec.page == virusclassic::ParamPage::PageC) ? 0x00u : activePart;
     uint8_t syx[11]{};
-    const int n = virusclassic::buildParamChangeSysex(spec.page, activePart, spec.index,
+    const int n = virusclassic::buildParamChangeSysex(spec.page, part, spec.index,
                                                       static_cast<uint8_t>(clamped), syx);
     if (n > 0)
-        board_.pushMidiMessage(syx, static_cast<size_t>(n));
-    if (spec.page == virusclassic::ParamPage::PageA) {
-        const uint8_t cc[3] = { 0xB0u, static_cast<uint8_t>(spec.index & 0x7Fu), static_cast<uint8_t>(clamped & 0x7Fu) };
-        board_.pushMidiMessage(cc, 3);
-    }
+        board_->pushMidiMessage(syx, static_cast<size_t>(n));
 }
 
 void OpenAMVirusClassicProcessor::drainCmdRingOnAudioThread() noexcept {
@@ -234,20 +549,20 @@ void OpenAMVirusClassicProcessor::drainCmdRingOnAudioThread() noexcept {
     if (ready <= 0)
         return;
     const auto scope = cmdFifo_.read(ready);
-    auto processOne = [&](const UiCmd& c) {
+    auto processOne = [&](const UiCmd& c) noexcept {
         switch (c.type) {
             case UiCmd::Type::NoteOn: {
                 const uint8_t msg[3] = { static_cast<uint8_t>(0x90u | (c.c & 0x0Fu)),
                                          static_cast<uint8_t>(c.a & 0x7Fu),
                                          static_cast<uint8_t>(std::clamp<int>(c.b, 1, 127)) };
-                board_.pushMidiMessage(msg, 3);
+                board_->pushMidiMessage(msg, 3);
                 trackHeldNote(c.c, c.a, true);
                 return;
             }
             case UiCmd::Type::NoteOff: {
                 const uint8_t msg[3] = { static_cast<uint8_t>(0x80u | (c.c & 0x0Fu)),
                                          static_cast<uint8_t>(c.a & 0x7Fu), 0u };
-                board_.pushMidiMessage(msg, 3);
+                board_->pushMidiMessage(msg, 3);
                 trackHeldNote(c.c, c.a, false);
                 return;
             }
@@ -256,56 +571,53 @@ void OpenAMVirusClassicProcessor::drainCmdRingOnAudioThread() noexcept {
                 const uint8_t msg[3] = { static_cast<uint8_t>(0xE0u | (c.c & 0x0Fu)),
                                          static_cast<uint8_t>(v14 & 0x7Fu),
                                          static_cast<uint8_t>((v14 >> 7) & 0x7Fu) };
-                board_.pushMidiMessage(msg, 3);
+                board_->pushMidiMessage(msg, 3);
                 pitchBendNow.store(static_cast<float>(v14 - 8192) / 8192.0f, std::memory_order_relaxed);
                 return;
             }
             case UiCmd::Type::ModWheel: {
                 const uint8_t v = static_cast<uint8_t>(c.a & 0x7Fu);
                 const uint8_t msg[3] = { static_cast<uint8_t>(0xB0u | (c.c & 0x0Fu)), 1u, v };
-                board_.pushMidiMessage(msg, 3);
+                board_->pushMidiMessage(msg, 3);
                 modWheelNow.store(static_cast<float>(v) / 127.0f, std::memory_order_relaxed);
                 return;
             }
             case UiCmd::Type::Aftertouch: {
                 const uint8_t msg[2] = { static_cast<uint8_t>(0xD0u | (c.c & 0x0Fu)),
                                          static_cast<uint8_t>(c.a & 0x7Fu) };
-                board_.pushMidiMessage(msg, 2);
+                board_->pushMidiMessage(msg, 2);
                 return;
             }
             case UiCmd::Type::PotDirect:
-                board_.setPotRaw(c.a, c.b);
+                board_->setPotRaw(c.a, c.b);
                 return;
             case UiCmd::Type::SwitchSet:
-                board_.setSwitch(c.a, c.b != 0);
+                board_->setSwitch(c.a, c.b != 0);
                 if (c.a < 32)
                     isPanelSwitchDown[c.a].store(c.b != 0, std::memory_order_relaxed);
                 return;
-            case UiCmd::Type::SelectBankProg: {
-                const uint8_t bank = c.a;
-                const uint8_t prog = static_cast<uint8_t>(c.b & 0x7Fu);
-                if (bank < 8) {
-                    const uint8_t msg[5] = { 0xB0u, 0x20u, bank, 0xC0u, prog };
-                    board_.pushMidiMessage(msg, 5);
-                }
-                if (bank == 8) {
-                    uint8_t syx[11]{};
-                    const int n = virusclassic::buildParamChangeSysex(virusclassic::ParamPage::PageC, 0x40u, 100u, 1u, syx);
-                    if (n > 0) board_.pushMidiMessage(syx, static_cast<size_t>(n));
-                    const uint8_t pc[2] = { 0xC0u, prog };
-                    board_.pushMidiMessage(pc, 2);
-                }
-                if (c.c != 0)
-                    pendingReassertLocks_ = true;
+            case UiCmd::Type::SelectBankProg:
+                sendBankAndProgramToBoardLocked(c.a, c.b, c.c != 0);
                 return;
-            }
             case UiCmd::Type::ParamChange: {
-                const uint8_t part = (currentBank_.load(std::memory_order_relaxed) == 8) ? 0x00u : 0x40u;
-                uint8_t syx[11]{};
                 const auto page = static_cast<virusclassic::ParamPage>(c.a);
+                const uint8_t part = (page == virusclassic::ParamPage::PageC ||
+                                      currentBank_.load(std::memory_order_relaxed) == 8)
+                                         ? 0x00u
+                                         : 0x40u;
+                uint8_t syx[11]{};
                 const int n = virusclassic::buildParamChangeSysex(page, part, c.b, c.c, syx);
                 if (n > 0)
-                    board_.pushMidiMessage(syx, static_cast<size_t>(n));
+                    board_->pushMidiMessage(syx, static_cast<size_t>(n));
+                return;
+            }
+            case UiCmd::Type::SendPendingSysex: {
+                std::array<uint8_t, 267> frame{};
+                if (!sysexRing_.pop(frame))
+                    return;
+                if (c.a != 0u)
+                    sendSingleModeIfMultiLocked();
+                board_->pushMidiMessage(frame.data(), frame.size());
                 return;
             }
             case UiCmd::Type::ResetControllers: {
@@ -313,7 +625,7 @@ void OpenAMVirusClassicProcessor::drainCmdRingOnAudioThread() noexcept {
                 modWheelNow.store(0.0f, std::memory_order_relaxed);
                 midiCc_.clearPerformance();
                 const uint8_t rst[9] = { 0xB0u, 121u, 0u, 0xB0u, 1u, 0u, 0xE0u, 0x00u, 0x40u };
-                board_.pushMidiMessage(rst, sizeof(rst));
+                board_->pushMidiMessage(rst, sizeof(rst));
                 return;
             }
             case UiCmd::Type::Panic: {
@@ -326,7 +638,7 @@ void OpenAMVirusClassicProcessor::drainCmdRingOnAudioThread() noexcept {
                         static_cast<uint8_t>(0xB0u | ch), 120u, 0u,
                         static_cast<uint8_t>(0xB0u | ch), 123u, 0u
                     };
-                    board_.pushMidiMessage(msg, sizeof(msg));
+                    board_->pushMidiMessage(msg, sizeof(msg));
                 }
                 return;
             }
@@ -338,32 +650,119 @@ void OpenAMVirusClassicProcessor::drainCmdRingOnAudioThread() noexcept {
         processOne(cmdRing_[static_cast<size_t>(scope.startIndex2 + i)]);
 }
 
+void OpenAMVirusClassicProcessor::applyPendingHostProgramLocked() noexcept {
+    const int hostProg = pendingAudioHostProgram_.exchange(-1, std::memory_order_acq_rel);
+    if (hostProg >= 0)
+        sendBankAndProgramToBoardLocked(currentBank_.load(std::memory_order_relaxed), hostProg, true);
+}
+
+int OpenAMVirusClassicProcessor::readCurrentDelayRevMode(int fallback) const noexcept {
+    if (delayRevModeIdx_ < 0)
+        return fallback;
+    const auto idx = static_cast<size_t>(delayRevModeIdx_);
+    const auto* raw = paramRawList_[idx];
+    if (raw == nullptr)
+        return fallback;
+    return juce::roundToInt(midiCc_.valueFor(paramCcEntryList_[idx], raw));
+}
+
 void OpenAMVirusClassicProcessor::syncChangedParamsToBoard() noexcept {
-    if (!paramsInitialized_ || inProgramSync_.load(std::memory_order_acquire))
+    if (!paramsInitialized_)
         return;
-    const uint8_t part = (currentBank_.load(std::memory_order_relaxed) == 8) ? 0x00u : 0x40u;
+    const uint32_t seq0 = paramSyncSeq_.load(std::memory_order_acquire);
+    if ((seq0 & 1u) != 0u)
+        return;
+
+    const size_t n = paramSpecList_.size();
+    if (seq0 != lastObservedSyncSeq_) {
+        const uint8_t mode = paramSyncMode_.load(std::memory_order_acquire);
+        if (mode == kSyncModeFlush) {
+            std::fill(adoptScratch_.begin(), adoptScratch_.end(), kUnsetLastSent);
+        }
+        if (mode != kSyncModeFlush) {
+            for (size_t i = 0; i < n; ++i)
+                adoptScratch_[i] = syncSnapshotVals_[i].load(std::memory_order_relaxed);
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (paramSyncSeq_.load(std::memory_order_acquire) != seq0)
+            return;
+        for (size_t i = 0; i < n; ++i) {
+            if (mode == kSyncModeFlush || adoptScratch_[i] != kKeepLastSent)
+                lastSentParamVal_[i] = adoptScratch_[i];
+        }
+        lastObservedSyncSeq_ = seq0;
+        lastConsumedSyncSeq_.store(seq0, std::memory_order_release);
+    }
+
+    const bool isMulti = (currentBank_.load(std::memory_order_relaxed) == 8);
+    const uint8_t part = isMulti ? 0x00u : 0x40u;
+    const bool isReverbMode = virusclassic::isReverbDelayMode(readCurrentDelayRevMode(0));
     int budget = 24; // Avoid overflowing 31,250-baud MIDI FIFO on sudden automation spikes
-    for (size_t i = 0; i < paramSpecList_.size(); ++i) {
+
+    // Reassert locked parameters incrementally using reassertCursor_ so >= 24 locks finish cleanly.
+    if (pendingReassertLocks_) {
+        while (reassertCursor_ < n && budget > 0) {
+            const size_t i = reassertCursor_;
+            const auto* raw = paramRawList_[i];
+            const auto* entry = paramCcEntryList_[i];
+            if (raw == nullptr || !midiCc_.isLocked(entry)) {
+                ++reassertCursor_;
+                continue;
+            }
+            const int cur = juce::roundToInt(midiCc_.valueFor(entry, raw));
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            if (paramSyncSeq_.load(std::memory_order_acquire) != seq0)
+                return;
+            ++reassertCursor_;
+            const auto* spec = paramSpecList_[i];
+            lastSentParamVal_[i] = cur;
+            if (shouldSkipParamSend(*spec, isMulti, isReverbMode))
+                continue;
+            sendParamToBoard(*spec, cur, part);
+            --budget;
+        }
+        if (reassertCursor_ >= n) {
+            pendingReassertLocks_ = false;
+            reassertCursor_ = 0u;
+        }
+        if (budget <= 0)
+            return;
+    }
+
+    for (size_t i = 0; i < n; ++i) {
         const auto* raw = paramRawList_[i];
         if (raw == nullptr)
             continue;
-        const int cur = juce::roundToInt(midiCc_.valueFor(raw));
-        if (cur == lastSentParamVal_[i] && !(pendingReassertLocks_ && midiCc_.isLocked(paramSpecList_[i]->id)))
+        const int cur = juce::roundToInt(midiCc_.valueFor(paramCcEntryList_[i], raw));
+        if (cur == lastSentParamVal_[i])
             continue;
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (paramSyncSeq_.load(std::memory_order_acquire) != seq0)
+            return;
+        const auto* spec = paramSpecList_[i];
         lastSentParamVal_[i] = cur;
-        sendParamToBoard(*paramSpecList_[i], cur, part);
+        if (shouldSkipParamSend(*spec, isMulti, isReverbMode))
+            continue;
+        sendParamToBoard(*spec, cur, part);
         if (--budget <= 0)
             return;
     }
-    pendingReassertLocks_ = false;
 }
 
-void OpenAMVirusClassicProcessor::handleIncomingMidiOnAudioThread(const juce::MidiBuffer& midi) noexcept {
+void OpenAMVirusClassicProcessor::handleIncomingMidiOnAudioThread(const juce::MidiBuffer& midi,
+                                                                   const suite::RtSettings& rt) noexcept {
     for (const auto meta : midi) {
         const auto msg = meta.getMessage();
         const uint8_t* raw = msg.getRawData();
         const int sz = msg.getRawDataSize();
         if (raw == nullptr || sz <= 0)
+            continue;
+        if (rt.midiChannelFilter > 0 && msg.getChannel() > 0 && msg.getChannel() != rt.midiChannelFilter)
+            continue;
+        // OS 4.90 maps CC 6/38/98/99 directly to Page A (no NRPN), so only gate SysEx param changes.
+        if (!rt.nrpnEnabled && virusclassic::isVirusParamChangeSysex(raw, static_cast<size_t>(sz)))
+            continue;
+        if (rt.ignoreProgramChange && msg.isProgramChange())
             continue;
 
         const int midiCh = (msg.getChannel() > 0) ? ((msg.getChannel() - 1) & 0x0F) : 0;
@@ -377,68 +776,70 @@ void OpenAMVirusClassicProcessor::handleIncomingMidiOnAudioThread(const juce::Mi
         }
         if (msg.isController()) {
             const int cc = msg.getControllerNumber();
-            const int val = msg.getControllerValue();
-            midiCc_.applyCc(cc, val);
+            const int rawVal = msg.getControllerValue();
+            if (rt.ignoreProgramChange && (cc == 0 || cc == 32))
+                continue;
+            const int effVal = (cc == 64 && rt.sustainInverted)
+                                   ? (127 - std::clamp(rawVal, 0, 127))
+                                   : rawVal;
+            midiCc_.applyCc(cc, effVal);
             if (cc == 1)
-                modWheelNow.store(static_cast<float>(val) / 127.0f, std::memory_order_relaxed);
+                modWheelNow.store(static_cast<float>(effVal) / 127.0f, std::memory_order_relaxed);
             if (cc == 121) {
                 pitchBendNow.store(0.0f, std::memory_order_relaxed);
                 modWheelNow.store(0.0f, std::memory_order_relaxed);
                 midiCc_.clearPerformance();
-                const uint8_t pb[3] = { static_cast<uint8_t>(0xE0u | ((msg.getChannel() - 1) & 0x0Fu)), 0x00u, 0x40u };
-                board_.pushMidiMessage(pb, 3);
+                const uint8_t pb[3] = { static_cast<uint8_t>(0xE0u | midiCh), 0x00u, 0x40u };
+                board_->pushMidiMessage(pb, 3);
             }
             if (cc == 120 || cc == 123) {
                 releaseTrackedNotesLocked(midiCh);
                 const uint8_t cc64[3] = { static_cast<uint8_t>(0xB0u | midiCh), 64u, 0u };
-                board_.pushMidiMessage(cc64, 3);
+                board_->pushMidiMessage(cc64, 3);
             }
-            if (cc == 32 && val >= 0 && val < 8)
-                currentBank_.store(val, std::memory_order_relaxed);
+            if (cc == 32 && effVal >= 0 && effVal < 8)
+                currentBank_.store(effVal, std::memory_order_relaxed);
+            if (cc == 64 && rt.sustainInverted) {
+                const uint8_t inv[3] = { raw[0], 64u, static_cast<uint8_t>(effVal & 0x7F) };
+                board_->pushMidiMessage(inv, 3);
+                continue;
+            }
         }
-        if (msg.isProgramChange())
+        if (msg.isProgramChange()) {
             currentProgram_.store(msg.getProgramChangeNumber() & 127, std::memory_order_relaxed);
+            clearUserPatchLabel();
+        }
+        if (msg.isNoteOn() && msg.getVelocity() > 0 && sz >= 3 && std::abs(rt.velocityCurve) > 1e-4f) {
+            const uint8_t shaped[3] = {
+                raw[0], raw[1],
+                static_cast<uint8_t>(suite::shapeVelocity127(static_cast<int>(raw[2] & 0x7Fu), rt.velocityCurve))
+            };
+            board_->pushMidiMessage(shaped, 3);
+            continue;
+        }
 
-        board_.pushMidiMessage(raw, static_cast<size_t>(sz));
+        board_->pushMidiMessage(raw, static_cast<size_t>(sz));
     }
 }
 
-void OpenAMVirusClassicProcessor::publishTelemetryOnAudioThread(uint64_t dAct, uint64_t dIdl,
-                                                                float hostCpuPct, int numSamples) noexcept {
-    telemetryDecim_ += numSamples;
-    if (telemetryDecim_ < 1024)
-        return;
-    telemetryDecim_ = 0;
-
-    const juce::SpinLock::ScopedTryLockType tGuard(telLock_);
-    if (!tGuard.isLocked())
-        return;
-    const auto hw = board_.captureTelemetry();
-    std::memcpy(publishedSnap_.lcdLine0, hw.lcdLine0, 17);
-    std::memcpy(publishedSnap_.lcdLine1, hw.lcdLine1, 17);
-    std::memcpy(publishedSnap_.lcdRaw0, hw.lcdRaw0, 16);
-    std::memcpy(publishedSnap_.lcdRaw1, hw.lcdRaw1, 16);
-    std::memcpy(publishedSnap_.lcdCgram, hw.lcdCgram, 64);
-    publishedSnap_.hasLcdRaw = hw.hasLcdRaw;
-    publishedSnap_.ledBits = hw.ledBits;
-    publishedSnap_.lfo1LedPwm = hw.lfo1LedPwm;
-    publishedSnap_.lfo2LedPwm = hw.lfo2LedPwm;
-    publishedSnap_.dspPc = hw.dspPc;
-    publishedSnap_.mcuPc = hw.mcuPc;
-    publishedSnap_.unknownOps = hw.unknownOps;
-    publishedSnap_.dspInsns = hw.dspInsns;
-    publishedSnap_.activeVoices = hw.activeVoices;
-    publishedSnap_.numBanks = hw.numBanks;
-    publishedSnap_.romValid = hw.romValid;
-    publishedSnap_.booted = hw.booted;
-    const double tot = static_cast<double>(dAct + dIdl);
-    const float load = (tot > 0.0) ? static_cast<float>(100.0 * static_cast<double>(dAct) / tot) : 0.0f;
-    publishedSnap_.dspLoadPct = publishedSnap_.dspLoadPct * 0.7f + load * 0.3f;
-    publishedSnap_.hostCpuPct = publishedSnap_.hostCpuPct * 0.7f + hostCpuPct * 0.3f;
-    publishedSnap_.limiterGrDb = limiter_.gainReductionDb();
-    publishedSnap_.clipped = limiter_.clipped();
+void OpenAMVirusClassicProcessor::publishTelemetryLocked(uint64_t dAct, uint64_t dIdl,
+                                                         float hostCpuPct, bool updateLoad) noexcept {
+    const auto hw = board_->captureTelemetry();
+    auto& dst = snapBuf_.writeSlot();
+    copyHwTelemetry(hw, dst);
+    if (updateLoad) {
+        const double tot = static_cast<double>(dAct + dIdl);
+        const float load = (tot > 0.0) ? static_cast<float>(100.0 * static_cast<double>(dAct) / tot) : 0.0f;
+        smoothedDspLoadPct_ = smoothedDspLoadPct_ * 0.7f + load * 0.3f;
+        smoothedHostCpuPct_ = smoothedHostCpuPct_ * 0.7f + hostCpuPct * 0.3f;
+    }
+    dst.dspLoadPct = smoothedDspLoadPct_;
+    dst.hostCpuPct = smoothedHostCpuPct_;
+    dst.limiterGrDb = limiter_.gainReductionDb();
+    dst.clipped = limiter_.clipped();
     for (int i = 0; i < kScopeSize; ++i)
-        publishedSnap_.scope[static_cast<size_t>(i)] = scopeRing_[static_cast<size_t>((scopeWritePos_ + i) & (kScopeSize - 1))];
+        dst.scope[static_cast<size_t>(i)] = scopeRing_[static_cast<size_t>((scopeWritePos_ + i) & (kScopeSize - 1))];
+    snapBuf_.publish();
 }
 
 void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
@@ -453,9 +854,16 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         return;
     }
 
+    const auto rt = rtSettings_.copyLatest();
+    if (rt.turboMidi != lastTurboMidi_) {
+        lastTurboMidi_ = rt.turboMidi;
+        board_->setTurboMidi(rt.turboMidi);
+    }
+
     const auto tStart = std::chrono::steady_clock::now();
     drainCmdRingOnAudioThread();
-    handleIncomingMidiOnAudioThread(midiMessages);
+    applyPendingHostProgramLocked();
+    handleIncomingMidiOnAudioThread(midiMessages, rt);
     syncChangedParamsToBoard();
     midiMessages.clear();
 
@@ -467,40 +875,68 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         buffer.clear();
         return;
     }
-    const bool hasMainR = mainBus.getNumChannels() >= 2 && totalCh >= 2;
-    const bool hasOut2 = getBusCount(false) > 1 && getBus(false, 1)->isEnabled() &&
-                         getBusBuffer(buffer, false, 1).getNumChannels() >= 2;
-    const bool hasOut3 = getBusCount(false) > 2 && getBus(false, 2)->isEnabled() &&
-                         getBusBuffer(buffer, false, 2).getNumChannels() >= 2;
-    const bool hasExtIn = getBusCount(true) > 0 && getBus(true, 0)->isEnabled() &&
-                          getBusBuffer(buffer, true, 0).getNumChannels() >= 2;
+    float* const mainL = mainBus.getWritePointer(0);
+    float* const mainR = (mainBus.getNumChannels() >= 2 && totalCh >= 2) ? mainBus.getWritePointer(1) : nullptr;
+    const bool hasMainR = (mainR != nullptr && mainR != mainL);
 
-    const uint64_t act0 = board_.dsp.totalInsns;
-    const uint64_t idl0 = board_.dsp.idleInsns;
+    float* out2L = nullptr;
+    float* out2R = nullptr;
+    const bool hasOut2 = tryGetDistinctStereoBus(*this, buffer, 1, { mainL, mainR }, out2L, out2R);
+
+    float* out3L = nullptr;
+    float* out3R = nullptr;
+    const bool hasOut3 = tryGetDistinctStereoBus(*this, buffer, 2, { mainL, mainR, out2L, out2R }, out3L, out3R);
+
+    const float* inBaseL = nullptr;
+    const float* inBaseR = nullptr;
+    if (getBusCount(true) > 0) {
+        if (const auto* inBusMeta = getBus(true, 0); inBusMeta != nullptr && inBusMeta->isEnabled()) {
+            const auto inBus = getBusBuffer(buffer, true, 0);
+            const int inCh = inBus.getNumChannels();
+            if (inCh >= 1) {
+                inBaseL = inBus.getReadPointer(0);
+                inBaseR = (inCh >= 2) ? inBus.getReadPointer(1) : inBaseL;
+            }
+        }
+    }
+    const bool hasExtIn = (inBaseL != nullptr);
+
+    const bool wantMidiOut = rt.midiOutEnabled;
+    if (wantMidiOut != midiOutWasEnabled_) {
+        midiOutFramer_.reset();
+        midiOutWasEnabled_ = wantMidiOut;
+    }
+    midiOut_.clear();
+    midiOutBytesUsed_ = 0;
+    captureMidiOut_ = wantMidiOut;
+
+    const uint64_t act0 = board_->dsp.totalInsns;
+    const uint64_t idl0 = board_->dsp.idleInsns;
     float peaks[6]{};
 
     int offset = 0;
     while (offset < numSamples) {
         const int chunk = std::min(kChunkSize, numSamples - offset);
-        float* mL = mainBus.getWritePointer(0) + offset;
-        float* mR = hasMainR ? (mainBus.getWritePointer(1) + offset) : monoScratchR_.data();
-        float* o2L = hasOut2 ? (getBusBuffer(buffer, false, 1).getWritePointer(0) + offset) : out2ScratchL_.data();
-        float* o2R = hasOut2 ? (getBusBuffer(buffer, false, 1).getWritePointer(1) + offset) : out2ScratchR_.data();
-        float* o3L = hasOut3 ? (getBusBuffer(buffer, false, 2).getWritePointer(0) + offset) : out3ScratchL_.data();
-        float* o3R = hasOut3 ? (getBusBuffer(buffer, false, 2).getWritePointer(1) + offset) : out3ScratchR_.data();
+        float* mL = mainL + offset;
+        float* mR = hasMainR ? (mainR + offset) : monoScratchR_.data();
+        float* o2L = hasOut2 ? (out2L + offset) : out2ScratchL_.data();
+        float* o2R = hasOut2 ? (out2R + offset) : out2ScratchR_.data();
+        float* o3L = hasOut3 ? (out3L + offset) : out3ScratchL_.data();
+        float* o3R = hasOut3 ? (out3R + offset) : out3ScratchR_.data();
         const float* eL = nullptr;
         const float* eR = nullptr;
         if (hasExtIn) {
-            auto inBus = getBusBuffer(buffer, true, 0);
-            std::memcpy(extScratchL_.data(), inBus.getReadPointer(0) + offset, sizeof(float) * static_cast<size_t>(chunk));
-            std::memcpy(extScratchR_.data(), inBus.getReadPointer(1) + offset, sizeof(float) * static_cast<size_t>(chunk));
+            std::memcpy(extScratchL_.data(), inBaseL + offset, sizeof(float) * static_cast<size_t>(chunk));
+            std::memcpy(extScratchR_.data(), inBaseR + offset, sizeof(float) * static_cast<size_t>(chunk));
             eL = extScratchL_.data();
             eR = extScratchR_.data();
         }
 
-        board_.renderHostBlock(mL, mR, o2L, o2R, o3L, o3R, eL, eR, chunk);
+        midiOutSamplePos_ = offset;
+        board_->renderHostBlock(mL, mR, o2L, o2R, o3L, o3R, eL, eR, chunk);
+
         const float rDc = dcR_;
-        auto applyDc = [&](float* ptr, int ch) {
+        auto applyDc = [&](float* ptr, int ch) noexcept {
             float x1 = dcX_[ch];
             float y1 = dcY_[ch];
             for (int i = 0; i < chunk; ++i) {
@@ -515,61 +951,72 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         };
         applyDc(mL, 0);
         applyDc(mR, 1);
-        if (hasOut2) { applyDc(o2L, 2); applyDc(o2R, 3); }
-        if (hasOut3) { applyDc(o3L, 4); applyDc(o3R, 5); }
-        limiter_.process(mL, mR, chunk);
-        if (!hasMainR) {
-            for (int i = 0; i < chunk; ++i)
-                mL[i] = 0.5f * (mL[i] + mR[i]);
+        if (hasOut2) {
+            applyDc(o2L, 2);
+            applyDc(o2R, 3);
         }
+        if (hasOut3) {
+            applyDc(o3L, 4);
+            applyDc(o3R, 5);
+        }
+        limiter_.process(mL, mR, chunk);
 
+        // Compute scope and peaks from the unfolded stereo pair before folding mono into mL.
         for (int i = 0; i < chunk; ++i) {
-            peaks[0] = std::max(peaks[0], std::abs(mL[i]));
-            peaks[1] = std::max(peaks[1], std::abs(mR[i]));
+            const float l = mL[i];
+            const float r = mR[i];
+            const float mono = 0.5f * (l + r);
+            peaks[0] = std::max(peaks[0], std::abs(l));
+            peaks[1] = std::max(peaks[1], std::abs(r));
             peaks[2] = std::max(peaks[2], std::abs(o2L[i]));
             peaks[3] = std::max(peaks[3], std::abs(o2R[i]));
             peaks[4] = std::max(peaks[4], std::abs(o3L[i]));
             peaks[5] = std::max(peaks[5], std::abs(o3R[i]));
             if ((i & 1) == 0) {
-                scopeRing_[static_cast<size_t>(scopeWritePos_)] = 0.5f * (mL[i] + mR[i]);
+                scopeRing_[static_cast<size_t>(scopeWritePos_)] = mono;
                 scopeWritePos_ = (scopeWritePos_ + 1) & (kScopeSize - 1);
             }
+            if (!hasMainR)
+                mL[i] = mono;
         }
         offset += chunk;
+    }
+
+    captureMidiOut_ = false;
+    if (wantMidiOut && !midiOut_.isEmpty()) {
+        // Copy into host buffer instead of swapWith so the host's heap buffer is never freed here.
+        midiMessages.addEvents(midiOut_, 0, -1, 0);
+        midiOut_.clear();
+        midiOutBytesUsed_ = 0;
     }
 
     // Clear any host buffer channels not driven by active output buses (after reading EXT IN).
     for (int ch = 0; ch < totalCh; ++ch) {
         const float* pCh = buffer.getReadPointer(ch);
-        bool isOut = (pCh == mainBus.getReadPointer(0)) || (hasMainR && pCh == mainBus.getReadPointer(1));
-        if (!isOut && hasOut2) {
-            const auto b2 = getBusBuffer(buffer, false, 1);
-            isOut = (pCh == b2.getReadPointer(0) || pCh == b2.getReadPointer(1));
-        }
-        if (!isOut && hasOut3) {
-            const auto b3 = getBusBuffer(buffer, false, 2);
-            isOut = (pCh == b3.getReadPointer(0) || pCh == b3.getReadPointer(1));
-        }
+        const bool isOut = (pCh == mainL) || (hasMainR && pCh == mainR) ||
+                           (hasOut2 && (pCh == out2L || pCh == out2R)) ||
+                           (hasOut3 && (pCh == out3L || pCh == out3R));
         if (!isOut)
             buffer.clear(ch, 0, numSamples);
     }
 
-    const float* tapPtrs[2] = {
-        mainBus.getReadPointer(0),
-        hasMainR ? mainBus.getReadPointer(1) : mainBus.getReadPointer(0)
-    };
-    suite::StandaloneAudioBridge::instance().tapAudioBlock(tapPtrs, 2, numSamples);
+    const float* tapPtrs[2] = { mainL, hasMainR ? mainR : mainL };
+    auto& bridge = suite::StandaloneAudioBridge::instance();
+    bridge.tapAudioBlock(tapPtrs, 2, numSamples);
+    bridge.mixMetronomeIfEnabled(mainL, hasMainR ? mainR : nullptr, numSamples, sampleRate_);
 
     const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
     const float hostCpu = static_cast<float>((elapsed * sampleRate_ / static_cast<double>(numSamples)) * 100.0);
-    {
-        const juce::SpinLock::ScopedTryLockType tGuard(telLock_);
-        if (tGuard.isLocked()) {
-            for (int c = 0; c < 6; ++c)
-                publishedSnap_.outPeak[c] = std::max(peaks[c], publishedSnap_.outPeak[c] * 0.82f);
-        }
+    for (int c = 0; c < 6; ++c) {
+        smoothedPeaks_[c] = std::max(peaks[c], smoothedPeaks_[c] * 0.82f);
+        outPeakNow_[c].store(smoothedPeaks_[c], std::memory_order_relaxed);
     }
-    publishTelemetryOnAudioThread(board_.dsp.totalInsns - act0, board_.dsp.idleInsns - idl0, hostCpu, numSamples);
+
+    telemetryDecim_ += numSamples;
+    if (telemetryDecim_ >= 1024) {
+        telemetryDecim_ = 0;
+        publishTelemetryLocked(board_->dsp.totalInsns - act0, board_->dsp.idleInsns - idl0, hostCpu, true);
+    }
 }
 
 void OpenAMVirusClassicProcessor::sendUiNoteOn(int midiNote, int velocity, int channel) {
@@ -642,159 +1089,242 @@ void OpenAMVirusClassicProcessor::setPanelPotDirect(int potId, uint8_t raw0to255
 }
 
 void OpenAMVirusClassicProcessor::applyEditBufferToApvts(const uint8_t data256[256], bool preserveLocked) {
-    inProgramSync_.store(true, std::memory_order_release);
+    if (data256 == nullptr)
+        return;
+    const ScopedParamSync sync(*this, kSyncModeAdopt);
     const auto suppress = lastSession_.suppressMarkingDirty();
+    const bool modeLocked = preserveLocked && delayRevModeIdx_ >= 0 &&
+                            midiCc_.isLocked(paramCcEntryList_[static_cast<size_t>(delayRevModeIdx_)]);
+    const int drMode = modeLocked ? readCurrentDelayRevMode(static_cast<int>(data256[112] & 0x7Fu))
+                                  : static_cast<int>(data256[112] & 0x7Fu);
+    const bool isReverbMode = virusclassic::isReverbDelayMode(drMode);
+
     for (size_t i = 0; i < paramSpecList_.size(); ++i) {
         const auto* s = paramSpecList_[i];
-        if (preserveLocked && midiCc_.isLocked(s->id))
+        if (preserveLocked && midiCc_.isLocked(paramCcEntryList_[i]))
             continue;
-        int val = -1;
-        if (s->page == virusclassic::ParamPage::PageA)
-            val = static_cast<int>(data256[s->index]);
-        if (s->page == virusclassic::ParamPage::PageB)
-            val = static_cast<int>(data256[128u + s->index]);
-        if (val < 0)
+        if (s->page != virusclassic::ParamPage::PageA && s->page != virusclassic::ParamPage::PageB)
             continue;
-        val = std::clamp(val, s->minVal, s->maxVal);
+        if ((virusclassic::isSharedReverbParam(*s) && !isReverbMode) ||
+            (virusclassic::isSharedDelayParam(*s) && isReverbMode)) {
+            if (paramRawList_[i] != nullptr) {
+                syncSnapshotVals_[i].store(
+                    juce::roundToInt(paramRawList_[i]->load(std::memory_order_relaxed)),
+                    std::memory_order_relaxed);
+            }
+            continue;
+        }
+        const int rawByte = (s->page == virusclassic::ParamPage::PageA)
+                                ? static_cast<int>(data256[s->index] & 0x7Fu)
+                                : static_cast<int>(data256[128u + s->index] & 0x7Fu);
+        const int val = std::clamp(rawByte, s->minVal, s->maxVal);
         if (auto* p = apvts_.getParameter(s->id)) {
             const float norm = std::clamp(p->convertTo0to1(static_cast<float>(val)), 0.0f, 1.0f);
             p->setValueNotifyingHost(norm);
-            lastSentParamVal_[i] = juce::roundToInt(p->convertFrom0to1(norm));
+            syncSnapshotVals_[i].store(juce::roundToInt(p->convertFrom0to1(norm)), std::memory_order_relaxed);
         }
     }
-    inProgramSync_.store(false, std::memory_order_release);
+}
+
+void OpenAMVirusClassicProcessor::syncGlobalOutputSelectToApvts(const virusclassic::VirusClassicBoard& src) {
+    constexpr size_t kOutSelOff = kSysRamGlobalBase + virusclassic::kPageCSecondOutSel;
+    if (outputSelectIdx_ < 0 || !src.isBooted() || src.sysRam.size() <= kOutSelOff)
+        return;
+    const auto idx = static_cast<size_t>(outputSelectIdx_);
+    const auto* s = paramSpecList_[idx];
+    const int val = std::clamp(static_cast<int>(src.sysRam[kOutSelOff] & 0x7Fu), s->minVal, s->maxVal);
+    if (auto* p = apvts_.getParameter(s->id)) {
+        const float norm = std::clamp(p->convertTo0to1(static_cast<float>(val)), 0.0f, 1.0f);
+        p->setValueNotifyingHost(norm);
+        syncSnapshotVals_[idx].store(juce::roundToInt(p->convertFrom0to1(norm)), std::memory_order_relaxed);
+    }
 }
 
 void OpenAMVirusClassicProcessor::captureCurrentEditBuffer(uint8_t out256[256]) const {
+    if (out256 == nullptr)
+        return;
     std::memset(out256, 0, 256);
+    const int bank = std::clamp(currentBank_.load(std::memory_order_relaxed), 0, 8);
+    const int prog = std::clamp(currentProgram_.load(std::memory_order_relaxed), 0, 127);
     {
         const juce::SpinLock::ScopedLockType guard(boardLock_);
-        if (!board_.readPresetBytes(currentBank_.load(std::memory_order_relaxed),
-                                    currentProgram_.load(std::memory_order_relaxed), out256)) {
-            board_.readEditBuffer(out256);
-        }
+        // readEditBuffer holds the live Single edit buffer (sysRam[0..255]); fall back to preset bytes
+        // pre-boot or when Multi mode (bank == 8) is active.
+        const bool gotLive = (bank < 8) && board_->readEditBuffer(out256);
+        if (!gotLive)
+            board_->readPresetBytes(bank, prog, out256);
     }
-    if (out256[0] == 0)
+    maskBytes7Bit(out256, 256u);
+    if (bank < 8 && out256[0] == 0u)
         out256[0] = 0x07u;
 }
 
-void OpenAMVirusClassicProcessor::reassertLockedParams() {
-    const uint8_t part = (currentBank_.load(std::memory_order_relaxed) == 8) ? 0x00u : 0x40u;
-    for (size_t i = 0; i < paramSpecList_.size(); ++i) {
-        const auto* s = paramSpecList_[i];
-        if (!midiCc_.isLocked(s->id) || paramRawList_[i] == nullptr)
-            continue;
-        const int cur = juce::roundToInt(midiCc_.valueFor(paramRawList_[i]));
-        if (s->page == virusclassic::ParamPage::PageA || s->page == virusclassic::ParamPage::PageB) {
-            UiCmd c;
-            c.type = UiCmd::Type::ParamChange;
-            c.a = static_cast<uint8_t>(s->page);
-            c.b = s->index;
-            c.c = static_cast<uint8_t>(cur & 0x7Fu);
-            enqueueCmd(c);
-        }
-        if (s->page == virusclassic::ParamPage::PanelPot && s->hwPot >= 0)
-            setPanelPotDirect(s->hwPot, static_cast<uint8_t>(std::clamp(cur * 2, 0, 255)));
-        (void)part;
+void OpenAMVirusClassicProcessor::clearUserPatchLabel() noexcept {
+    usingUserPatchLabel_.store(false, std::memory_order_release);
+    patchLabelSeq_.fetch_add(1u, std::memory_order_release);
+}
+
+void OpenAMVirusClassicProcessor::setUserPatchLabel(const juce::String& name) {
+    const auto trimmed = name.trim();
+    {
+        const juce::SpinLock::ScopedLockType guard(telLock_);
+        activeUserPatchName_ = trimmed;
     }
+    usingUserPatchLabel_.store(trimmed.isNotEmpty(), std::memory_order_release);
+    patchLabelSeq_.fetch_add(1u, std::memory_order_release);
+}
+
+void OpenAMVirusClassicProcessor::applyBankAndProgramUiState(int bank, int prog, bool preserveLocked, bool sendToBoard) {
+    std::array<uint8_t, 256> data256{};
+    readCachedPresetBytes(bank, prog, data256.data());
+    maskBytes7Bit(data256.data(), 256u);
+    if (bank < 8 && data256[0] == 0u)
+        data256[0] = 0x07u;
+
+    {
+        const juce::SpinLock::ScopedLockType eGuard(editBufLock_);
+        savedEditBuffer_ = data256;
+    }
+    clearUserPatchLabel();
+    if (bank < 8)
+        applyEditBufferToApvts(data256.data(), preserveLocked);
+
+    if (sendToBoard) {
+        UiCmd c;
+        c.type = UiCmd::Type::SelectBankProg;
+        c.a = static_cast<uint8_t>(bank);
+        c.b = static_cast<uint8_t>(prog);
+        c.c = preserveLocked ? 1u : 0u;
+        enqueueCmd(c);
+    }
+
+    const juce::String uri = juce::String(kBankNames[bank]) + "::" + juce::String(prog);
+    if (isOnMessageThread()) {
+        patchManager_.recordRecent(uri);
+        updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
+        pushUndoSnapshot("prog");
+    }
+}
+
+void OpenAMVirusClassicProcessor::handleAsyncUpdate() {
+    const int prog = pendingUiHostProgram_.exchange(-1, std::memory_order_acq_rel);
+    if (prog < 0)
+        return;
+    const int bank = std::clamp(currentBank_.load(std::memory_order_relaxed), 0, 8);
+    applyBankAndProgramUiState(bank, prog, true, false);
 }
 
 void OpenAMVirusClassicProcessor::selectBankAndProgram(int bank0to8, int prog0to127, bool preserveLocked) {
     const int bank = std::clamp(bank0to8, 0, 8);
     const int prog = std::clamp(prog0to127, 0, 127);
+    pendingAudioHostProgram_.store(-1, std::memory_order_release);
+    pendingUiHostProgram_.store(-1, std::memory_order_release);
     currentBank_.store(bank, std::memory_order_relaxed);
     currentProgram_.store(prog, std::memory_order_relaxed);
-
-    uint8_t data256[256]{};
-    {
-        const juce::SpinLock::ScopedLockType guard(boardLock_);
-        board_.readPresetBytes(bank, prog, data256);
-    }
-    savedEditBuffer_.fill(0);
-    std::memcpy(savedEditBuffer_.data(), data256, 256);
-    if (bank < 8)
-        applyEditBufferToApvts(data256, preserveLocked);
-
-    UiCmd c;
-    c.type = UiCmd::Type::SelectBankProg;
-    c.a = static_cast<uint8_t>(bank);
-    c.b = static_cast<uint8_t>(prog);
-    c.c = preserveLocked ? 1u : 0u;
-    enqueueCmd(c);
-    if (preserveLocked)
-        reassertLockedParams();
-
-    const juce::String uri = juce::String(kBankNames[bank]) + "::" + juce::String(prog);
-    patchManager_.recordRecent(uri);
-    updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
-    pushUndoSnapshot("prog");
+    applyBankAndProgramUiState(bank, prog, preserveLocked, true);
 }
 
 void OpenAMVirusClassicProcessor::stepProgram(int delta) {
-    int bank = currentBank_.load(std::memory_order_relaxed);
-    int prog = currentProgram_.load(std::memory_order_relaxed) + delta;
-    if (prog < 0) {
-        prog = 127;
-        bank = (bank + 8) % 9;
-    }
-    if (prog > 127) {
-        prog = 0;
-        bank = (bank + 1) % 9;
-    }
-    selectBankAndProgram(bank, prog, true);
+    constexpr int kTotalPrograms = kNumHwBanks * 128;
+    const int bank = std::clamp(currentBank_.load(std::memory_order_relaxed), 0, 8);
+    const int prog = std::clamp(currentProgram_.load(std::memory_order_relaxed), 0, 127);
+    const int cur = bank * 128 + prog;
+    const int next = ((cur + delta) % kTotalPrograms + kTotalPrograms) % kTotalPrograms;
+    selectBankAndProgram(next / 128, next % 128, true);
 }
 
 void OpenAMVirusClassicProcessor::setCurrentProgram(int index) {
-    selectBankAndProgram(currentBank_.load(std::memory_order_relaxed), std::clamp(index, 0, 127), true);
+    // Hosts may invoke setCurrentProgram from any thread (including audio); defer UI/APVTS sync.
+    const int clamped = std::clamp(index, 0, 127);
+    currentProgram_.store(clamped, std::memory_order_relaxed);
+    clearUserPatchLabel();
+    pendingAudioHostProgram_.store(clamped, std::memory_order_release);
+    pendingUiHostProgram_.store(clamped, std::memory_order_release);
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+        triggerAsyncUpdate();
+}
+
+juce::String OpenAMVirusClassicProcessor::lookupProgramName(int bank0to8, int prog0to127) const {
+    const int bank = std::clamp(bank0to8, 0, 8);
+    const int prog = std::clamp(prog0to127, 0, 127);
+    uint8_t data256[256]{};
+    if (!readCachedPresetBytes(bank, prog, data256))
+        return "Init";
+    const juce::String nm = (bank == 8) ? virusclassic::extractMultiName(data256)
+                                        : virusclassic::extractSingleName(data256);
+    return nm.isEmpty() ? ("Patch " + juce::String(prog)) : nm;
 }
 
 const juce::String OpenAMVirusClassicProcessor::getProgramName(int index) {
-    const int bank = currentBank_.load(std::memory_order_relaxed);
-    uint8_t data256[256]{};
-    {
-        const juce::SpinLock::ScopedLockType guard(boardLock_);
-        if (!board_.readPresetBytes(bank, std::clamp(index, 0, 127), data256))
-            return "Init";
-    }
-    const juce::String nm = (bank == 8) ? virusclassic::extractMultiName(data256)
-                                        : virusclassic::extractSingleName(data256);
-    return nm.isEmpty() ? ("Patch " + juce::String(index)) : nm;
+    const int bank = std::clamp(currentBank_.load(std::memory_order_relaxed), 0, 8);
+    return lookupProgramName(bank, index);
 }
 
 void OpenAMVirusClassicProcessor::changeProgramName(int /*index*/, const juce::String& /*newName*/) {}
 
-void OpenAMVirusClassicProcessor::triggerRandomSound() {
-    juce::Random rng;
+void OpenAMVirusClassicProcessor::mutatePatch(float amount01) {
+    if (!std::isfinite(amount01))
+        return;
+    const float amt = std::clamp(amount01, 0.0f, 1.0f);
+    if (amt <= 0.0f)
+        return;
+
+    auto& rng = juce::Random::getSystemRandom();
+    const bool fullRandom = (amt >= 0.99f);
     const auto suppress = lastSession_.suppressMarkingDirty();
-    for (const auto* s : paramSpecList_) {
-        if (midiCc_.isLocked(s->id))
+
+    for (size_t i = 0; i < paramSpecList_.size(); ++i) {
+        const auto* s = paramSpecList_[i];
+        if (midiCc_.isLocked(paramCcEntryList_[i]) || shouldSkipRandomizeParam(*s))
             continue;
-        if (s->page == virusclassic::ParamPage::PanelPot ||
-            s->page == virusclassic::ParamPage::MultiPartVol ||
-            s->page == virusclassic::ParamPage::MultiPartPan)
+        auto* p = apvts_.getParameter(s->id);
+        if (p == nullptr)
             continue;
-        if (juce::String(s->id) == "output_select" || juce::String(s->id) == "patch_volume" ||
-            juce::String(s->id) == "transpose" || juce::String(s->id) == "pure_tuning")
+        const int range = s->maxVal - s->minVal;
+        if (range <= 0)
             continue;
-        if (auto* p = apvts_.getParameter(s->id)) {
-            const int v = rng.nextInt(juce::Range<int>(s->minVal, s->maxVal + 1));
-            p->beginChangeGesture();
-            p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(v)));
-            p->endChangeGesture();
+        const int cur = (paramRawList_[i] != nullptr)
+                            ? juce::roundToInt(paramRawList_[i]->load(std::memory_order_relaxed))
+                            : s->defaultVal;
+        int next = cur;
+        if (fullRandom) {
+            next = rng.nextInt(juce::Range<int>(s->minVal, s->maxVal + 1));
+        }
+        if (!fullRandom && (s->choices != nullptr || range <= 1)) {
+            if (rng.nextFloat() < amt)
+                next = rng.nextInt(juce::Range<int>(s->minVal, s->maxVal + 1));
+        }
+        if (!fullRandom && s->choices == nullptr && range > 1) {
+            const int span = std::max(1, juce::roundToInt(static_cast<float>(range) * amt));
+            const int delta = rng.nextInt(juce::Range<int>(-span, span + 1));
+            next = std::clamp(cur + delta, s->minVal, s->maxVal);
+        }
+        if (next != cur)
+            setParamWithGesture(*p, static_cast<float>(next));
+    }
+
+    if (fullRandom) {
+        // Keep patch audible after full randomization unless locked.
+        if (!midiCc_.isLocked("amp_sustain")) {
+            if (auto* p = apvts_.getParameter("amp_sustain"))
+                setParamWithGesture(*p, 110.0f);
+        }
+        if (!midiCc_.isLocked("cutoff1")) {
+            if (auto* p = apvts_.getParameter("cutoff1"))
+                setParamWithGesture(*p, static_cast<float>(rng.nextInt({ 48, 125 })));
         }
     }
-    // Keep patch audible after randomization unless locked
-    if (!midiCc_.isLocked("amp_sustain")) {
-        if (auto* p = apvts_.getParameter("amp_sustain"))
-            p->setValueNotifyingHost(p->convertTo0to1(110.0f));
-    }
-    if (!midiCc_.isLocked("cutoff1")) {
-        if (auto* p = apvts_.getParameter("cutoff1"))
-            p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(rng.nextInt({ 48, 125 }))));
-    }
-    setStatusToast("Randomized sound (locked params preserved)");
+
+    setStatusToast(fullRandom
+                       ? juce::String("Randomized sound (locked params preserved)")
+                       : ("Mutated patch " + juce::String(juce::roundToInt(amt * 100.0f)) +
+                          "% (locked params preserved)"));
     lastSession_.markDirty();
-    pushUndoSnapshot("random");
+    pushUndoSnapshot(fullRandom ? "random" : "mutate");
+}
+
+void OpenAMVirusClassicProcessor::triggerRandomSound() {
+    mutatePatch(1.0f);
 }
 
 void OpenAMVirusClassicProcessor::triggerInitSound() {
@@ -817,52 +1347,164 @@ void OpenAMVirusClassicProcessor::clearClip() {
     limiter_.clearClip();
 }
 
-bool OpenAMVirusClassicProcessor::installBootedBoard(virusclassic::VirusClassicBoard&& fresh,
-                                                     const juce::String& label, bool bundled) {
-    if (!fresh.rom.valid || !fresh.isBooted())
-        return false;
+void OpenAMVirusClassicProcessor::snapshotAllBanksFromBoard(const virusclassic::VirusClassicBoard& src) {
+    std::lock_guard<std::mutex> lk(bankCacheMutex_);
+    for (int b = 0; b < kNumHwBanks; ++b) {
+        uint8_t* dst = bankCache_.data() + static_cast<size_t>(b) * kBankBytes;
+        bool ok = true;
+        for (int p = 0; p < 128; ++p) {
+            if (!src.readPresetBytes(b, p, dst + static_cast<size_t>(p) * 256u)) {
+                ok = false;
+                break;
+            }
+        }
+        bankCacheValid_[static_cast<size_t>(b)] = ok;
+    }
+}
+
+void OpenAMVirusClassicProcessor::storeRamBanksToCache(const uint8_t* bank8Ptr, const uint8_t* bank0Ptr,
+                                                       const uint8_t* bank1Ptr) {
+    std::lock_guard<std::mutex> lk(bankCacheMutex_);
+    std::memcpy(bankCache_.data() + 8u * kBankBytes, bank8Ptr, kBankBytes);
+    std::memcpy(bankCache_.data() + 0u * kBankBytes, bank0Ptr, kBankBytes);
+    std::memcpy(bankCache_.data() + 1u * kBankBytes, bank1Ptr, kBankBytes);
+    bankCacheValid_[8] = true;
+    bankCacheValid_[0] = true;
+    bankCacheValid_[1] = true;
+}
+
+void OpenAMVirusClassicProcessor::refreshRamBanksFromBoard() {
+    std::vector<uint8_t> ramSnap(3u * kBankBytes, 0u);
+    bool ok = false;
     {
         const juce::SpinLock::ScopedLockType guard(boardLock_);
-        board_.copyStateFrom(fresh);
-        board_.setHostSampleRate(sampleRate_);
-        board_.setTurboMidi(extSettings_.rt.turboMidi);
-        prevDspInsns_ = board_.dsp.totalInsns;
-        prevDspIdle_ = board_.dsp.idleInsns;
+        if (board_->nvram.size() >= 0x20000u) {
+            std::memcpy(ramSnap.data(), board_->nvram.data() + 0x08000u, ramSnap.size());
+            ok = true;
+        }
     }
+    if (!ok)
+        return;
+    storeRamBanksToCache(ramSnap.data(), ramSnap.data() + kBankBytes, ramSnap.data() + 2u * kBankBytes);
+}
+
+void OpenAMVirusClassicProcessor::updateCachedRamPreset(int bank0or1or8, int prog0to127, const uint8_t data256[256]) {
+    if (data256 == nullptr || prog0to127 < 0 || prog0to127 >= 128)
+        return;
+    if (bank0or1or8 != 0 && bank0or1or8 != 1 && bank0or1or8 != 8)
+        return;
+    std::lock_guard<std::mutex> lk(bankCacheMutex_);
+    if (!bankCacheValid_[static_cast<size_t>(bank0or1or8)])
+        return;
+    uint8_t* dst = bankCache_.data() + static_cast<size_t>(bank0or1or8) * kBankBytes +
+                   static_cast<size_t>(prog0to127) * 256u;
+    std::memcpy(dst, data256, 256u);
+}
+
+bool OpenAMVirusClassicProcessor::readCachedPresetBytes(int bank0to8, int prog0to127, uint8_t out256[256]) const {
+    if (out256 == nullptr || bank0to8 < 0 || bank0to8 >= kNumHwBanks || prog0to127 < 0 || prog0to127 >= 128)
+        return false;
+    std::lock_guard<std::mutex> lk(bankCacheMutex_);
+    if (!bankCacheValid_[static_cast<size_t>(bank0to8)])
+        return false;
+    const uint8_t* src = bankCache_.data() + static_cast<size_t>(bank0to8) * kBankBytes +
+                         static_cast<size_t>(prog0to127) * 256u;
+    std::memcpy(out256, src, 256u);
+    return true;
+}
+
+bool OpenAMVirusClassicProcessor::installBootedBoard(std::unique_ptr<virusclassic::VirusClassicBoard> fresh,
+                                                     const juce::String& label, bool bundled, bool rebuildBanks) {
+    if (fresh == nullptr || !fresh->rom.valid || !fresh->isBooted())
+        return false;
+
+    const double sr = atomicSampleRate_.load(std::memory_order_relaxed);
+    fresh->setHostSampleRate(sr);
+    fresh->setTurboMidi(getExtendedSettings().rt.turboMidi);
+    wireMidiOutCallback(*fresh);
+
+    const juce::String summary = formatRomSummary(fresh->rom);
+    const bool isMulti = (readSysRamPageCMode(*fresh) != 0u);
+    snapshotAllBanksFromBoard(*fresh);
+
+    std::array<uint8_t, 256> editBuf{};
+    if (!fresh->readEditBuffer(editBuf.data()))
+        fresh->readPresetBytes(0, 0, editBuf.data());
+    maskBytes7Bit(editBuf.data(), 256u);
+    if (editBuf[0] == 0u)
+        editBuf[0] = 0x07u;
+
+    {
+        const ScopedParamSync sync(*this, kSyncModeAdopt);
+        const auto suppress = lastSession_.suppressMarkingDirty();
+        applyEditBufferToApvts(editBuf.data(), false);
+        syncGlobalOutputSelectToApvts(*fresh);
+    }
+
+    // Swap pointer under boardLock_ so the ~4.5 MB board copy/destruction never stalls the audio thread.
+    std::unique_ptr<virusclassic::VirusClassicBoard> retired;
+    {
+        const juce::SpinLock::ScopedLockType guard(boardLock_);
+        fresh->setHostSampleRate(sampleRate_);
+        fresh->setTurboMidi(lastTurboMidi_);
+        retired = std::move(board_);
+        board_ = std::move(fresh);
+        boardInMultiMode_ = isMulti;
+        pendingReassertLocks_ = false;
+        reassertCursor_ = 0u;
+        midiOutFramer_.reset();
+        publishTelemetryLocked(0, 0, 0.0f, false);
+    }
+    retired.reset();
+
     {
         const juce::SpinLock::ScopedLockType tGuard(telLock_);
         romSourceLabel_ = label;
-        romSummary_ = formatRomSummary(fresh.rom);
+        romSummary_ = summary;
+    }
+    {
+        const juce::SpinLock::ScopedLockType eGuard(editBufLock_);
+        savedEditBuffer_ = editBuf;
     }
     usingBundledRom_.store(bundled, std::memory_order_relaxed);
     currentBank_.store(0, std::memory_order_relaxed);
     currentProgram_.store(0, std::memory_order_relaxed);
-    captureCurrentEditBuffer(savedEditBuffer_.data());
-    applyEditBufferToApvts(savedEditBuffer_.data(), false);
-    rebuildPatchManagerBanks();
-    forceSyncTelemetryNow();
+    clearUserPatchLabel();
+    if (rebuildBanks)
+        rebuildPatchManagerBanksInternal(false);
     setStatusToast(bundled ? "Restored bundled OS 4.90 Build 061 ROM" : ("Loaded ROM: " + label));
     lastSession_.markDirty();
     return true;
 }
 
-bool OpenAMVirusClassicProcessor::loadRomFromFile(const juce::File& file, juce::String* statusOut) {
+bool OpenAMVirusClassicProcessor::loadRomFromFileInternal(const juce::File& file, juce::String* statusOut,
+                                                          bool rebuildBanks) {
     virusclassic::VirusClassicRomImage img;
     if (!virusclassic::VirusClassicRomLoader::loadFromFile(file.getFullPathName().toStdString(), img)) {
-        if (statusOut) *statusOut = img.statusMessage;
+        if (statusOut)
+            *statusOut = img.statusMessage;
         setStatusToast("ROM load failed: " + juce::String(img.statusMessage));
         return false;
     }
-    virusclassic::VirusClassicBoard fresh;
-    fresh.loadRom(img);
-    if (!fresh.boot(12000)) {
-        if (statusOut) *statusOut = "ROM failed to boot";
+    auto fresh = std::make_unique<virusclassic::VirusClassicBoard>();
+    fresh->loadRom(img);
+    if (!fresh->boot(12000)) {
+        if (statusOut)
+            *statusOut = "ROM failed to boot";
         setStatusToast("ROM failed to boot");
         return false;
     }
+    if (statusOut)
+        *statusOut = img.statusMessage;
+    if (!installBootedBoard(std::move(fresh), file.getFileName(), false, rebuildBanks))
+        return false;
+    const juce::SpinLock::ScopedLockType tGuard(telLock_);
     customRomPath_ = file.getFullPathName();
-    if (statusOut) *statusOut = img.statusMessage;
-    return installBootedBoard(std::move(fresh), file.getFileName(), false);
+    return true;
+}
+
+bool OpenAMVirusClassicProcessor::loadRomFromFile(const juce::File& file, juce::String* statusOut) {
+    return loadRomFromFileInternal(file, statusOut, true);
 }
 
 bool OpenAMVirusClassicProcessor::loadRomFromMidPair(const juce::File& firstMid, const juce::File& secondMid,
@@ -870,27 +1512,37 @@ bool OpenAMVirusClassicProcessor::loadRomFromMidPair(const juce::File& firstMid,
     virusclassic::VirusClassicRomImage img;
     if (!virusclassic::VirusClassicRomLoader::loadFromMidPair(firstMid.getFullPathName().toStdString(),
                                                               secondMid.getFullPathName().toStdString(), img)) {
-        if (statusOut) *statusOut = img.statusMessage;
+        if (statusOut)
+            *statusOut = img.statusMessage;
         setStatusToast("ROM load failed: " + juce::String(img.statusMessage));
         return false;
     }
-    virusclassic::VirusClassicBoard fresh;
-    fresh.loadRom(img);
-    if (!fresh.boot(12000)) {
-        if (statusOut) *statusOut = "ROM pair failed to boot";
+    auto fresh = std::make_unique<virusclassic::VirusClassicBoard>();
+    fresh->loadRom(img);
+    if (!fresh->boot(12000)) {
+        if (statusOut)
+            *statusOut = "ROM pair failed to boot";
         return false;
     }
+    if (statusOut)
+        *statusOut = img.statusMessage;
+    if (!installBootedBoard(std::move(fresh), firstMid.getFileName(), false, true))
+        return false;
+    const juce::SpinLock::ScopedLockType tGuard(telLock_);
     customRomPath_ = firstMid.getFullPathName();
-    if (statusOut) *statusOut = img.statusMessage;
-    return installBootedBoard(std::move(fresh), firstMid.getFileName(), false);
+    return true;
 }
 
 bool OpenAMVirusClassicProcessor::restoreBundledRom(juce::String* statusOut) {
-    virusclassic::VirusClassicBoard fresh;
-    fresh.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+    auto fresh = std::make_unique<virusclassic::VirusClassicBoard>();
+    fresh->copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+    if (statusOut)
+        *statusOut = "Restored bundled OS 4.90 Build 061 ROM";
+    if (!installBootedBoard(std::move(fresh), "Bundled OS 4.90 Build 061", true, true))
+        return false;
+    const juce::SpinLock::ScopedLockType tGuard(telLock_);
     customRomPath_.clear();
-    if (statusOut) *statusOut = "Restored bundled OS 4.90 Build 061 ROM";
-    return installBootedBoard(std::move(fresh), "Bundled OS 4.90 Build 061", true);
+    return true;
 }
 
 juce::String OpenAMVirusClassicProcessor::getRomSummary() const {
@@ -904,15 +1556,26 @@ juce::String OpenAMVirusClassicProcessor::getRomSourceLabel() const {
 }
 
 bool OpenAMVirusClassicProcessor::applySingleDumpBytes(const uint8_t in256[256], bool preserveLocked) {
-    if (!in256)
+    if (in256 == nullptr)
         return false;
     std::array<uint8_t, 256> merged{};
-    std::memcpy(merged.data(), in256, 256);
+    std::memcpy(merged.data(), in256, 256u);
+    maskBytes7Bit(merged.data(), 256u);
+
     if (preserveLocked) {
         std::array<uint8_t, 256> cur{};
         exportSingleDumpBytes(cur);
-        for (const auto* s : paramSpecList_) {
-            if (!midiCc_.isLocked(s->id))
+        const bool modeLocked = delayRevModeIdx_ >= 0 &&
+                                midiCc_.isLocked(paramCcEntryList_[static_cast<size_t>(delayRevModeIdx_)]);
+        if (modeLocked)
+            merged[112] = cur[112];
+        const bool isReverbMode = virusclassic::isReverbDelayMode(static_cast<int>(merged[112]));
+        for (size_t i = 0; i < paramSpecList_.size(); ++i) {
+            const auto* s = paramSpecList_[i];
+            if (!midiCc_.isLocked(paramCcEntryList_[i]))
+                continue;
+            if ((virusclassic::isSharedReverbParam(*s) && !isReverbMode) ||
+                (virusclassic::isSharedDelayParam(*s) && isReverbMode))
                 continue;
             if (s->page == virusclassic::ParamPage::PageA)
                 merged[s->index] = cur[s->index];
@@ -920,70 +1583,117 @@ bool OpenAMVirusClassicProcessor::applySingleDumpBytes(const uint8_t in256[256],
                 merged[128u + s->index] = cur[128u + s->index];
         }
     }
-    savedEditBuffer_ = merged;
-    applyEditBufferToApvts(merged.data(), preserveLocked);
     const auto syx = virusclassic::buildSingleDumpSysex(0x00u, 0x40u, merged.data());
+    if (syx.size() != 267u || !enqueueSysex267(syx.data(), true))
+        return false;
     {
-        const juce::SpinLock::ScopedLockType guard(boardLock_);
-        board_.pushMidiMessage(syx.data(), syx.size());
+        const juce::SpinLock::ScopedLockType eGuard(editBufLock_);
+        savedEditBuffer_ = merged;
     }
+    applyEditBufferToApvts(merged.data(), preserveLocked);
     return true;
 }
 
-bool OpenAMVirusClassicProcessor::exportSingleDumpBytes(std::array<uint8_t, 256>& out256) const {
-    out256 = savedEditBuffer_;
-    if (out256[0] == 0)
-        out256[0] = 0x07u; // Preserve OS 4.90 Virus Classic version byte & reserved bytes
-    int drMode = static_cast<int>(out256[112]);
-    if (const auto* rawMode = apvts_.getRawParameterValue("delay_rev_mode"))
-        drMode = juce::roundToInt(midiCc_.valueFor(rawMode));
-    const bool isReverbMode = (drMode >= 2 && drMode <= 4); // Reverb, Rev+Feedb1, Rev+Feedb2 share bytes 114..116,118
+void OpenAMVirusClassicProcessor::overlayApvtsOntoEditBuffer(std::array<uint8_t, 256>& out256) const {
+    const int drMode = readCurrentDelayRevMode(static_cast<int>(out256[112] & 0x7Fu));
+    const bool isReverbMode = virusclassic::isReverbDelayMode(drMode);
     for (size_t i = 0; i < paramSpecList_.size(); ++i) {
         const auto* s = paramSpecList_[i];
         const auto* raw = paramRawList_[i];
         if (raw == nullptr)
             continue;
-        const bool isSharedReverb = std::strncmp(s->id, "reverb_", 7) == 0;
-        const bool isSharedDelay = (s->page == virusclassic::ParamPage::PageA) &&
-                                   (s->index == 114u || s->index == 115u || s->index == 116u || s->index == 118u) &&
-                                   !isSharedReverb;
-        if ((isSharedReverb && !isReverbMode) || (isSharedDelay && isReverbMode))
+        if (s->page != virusclassic::ParamPage::PageA && s->page != virusclassic::ParamPage::PageB)
             continue;
-        const uint8_t v = static_cast<uint8_t>(std::clamp(juce::roundToInt(midiCc_.valueFor(raw)), 0, 127));
+        if ((virusclassic::isSharedReverbParam(*s) && !isReverbMode) ||
+            (virusclassic::isSharedDelayParam(*s) && isReverbMode))
+            continue;
+        const uint8_t v = static_cast<uint8_t>(std::clamp(
+            juce::roundToInt(midiCc_.valueFor(paramCcEntryList_[i], raw)), 0, 127));
         if (s->page == virusclassic::ParamPage::PageA)
             out256[s->index] = v;
         if (s->page == virusclassic::ParamPage::PageB)
             out256[128u + s->index] = v;
     }
+}
+
+bool OpenAMVirusClassicProcessor::exportSingleDumpBytes(std::array<uint8_t, 256>& out256) const {
+    {
+        const juce::SpinLock::ScopedLockType eGuard(editBufLock_);
+        out256 = savedEditBuffer_;
+    }
+    maskBytes7Bit(out256.data(), 256u);
+    if (out256[0] == 0u)
+        out256[0] = 0x07u; // Preserve OS 4.90 Virus Classic version byte & reserved bytes
+    overlayApvtsOntoEditBuffer(out256);
     return true;
 }
 
 bool OpenAMVirusClassicProcessor::importSysexFile(const juce::File& file, juce::String* statusOut) {
+    const auto fileSize = file.getSize();
     juce::MemoryBlock mb;
-    if (!file.loadFileAsData(mb) || mb.getSize() < 267) {
-        if (statusOut) *statusOut = "Not a valid Virus .syx Single dump";
+    if (fileSize < 267 || fileSize > kMaxSysexFileBytes || !file.loadFileAsData(mb) || mb.getSize() < 267u) {
+        if (statusOut)
+            *statusOut = "Not a valid Virus .syx Single dump";
         setStatusToast("Invalid .syx file");
         return false;
     }
-    const auto dumps = virusclassic::parseSingleDumpsFromSysex(
+    const auto dumps = virusclassic::parseSingleDumpsWithAddressFromSysex(
         static_cast<const uint8_t*>(mb.getData()), mb.getSize());
     if (dumps.empty()) {
-        if (statusOut) *statusOut = "No Virus Classic Single dumps found";
+        if (statusOut)
+            *statusOut = "No Virus Single dumps found";
         setStatusToast("No Virus Singles in .syx");
         return false;
     }
-    applySingleDumpBytes(dumps[0].data(), true);
-    if (dumps.size() > 1) {
-        const int count = std::min<int>(128, static_cast<int>(dumps.size()));
+
+    const bool appliedFirst = applySingleDumpBytes(dumps[0].data.data(), true);
+    if (appliedFirst) {
+        if (currentBank_.load(std::memory_order_relaxed) == 8)
+            currentBank_.store(0, std::memory_order_relaxed);
+        const juce::String importedName = virusclassic::extractSingleName(dumps[0].data.data());
+        if (importedName.isNotEmpty())
+            setUserPatchLabel(importedName);
+        if (importedName.isEmpty())
+            clearUserPatchLabel();
+    }
+    int storedRam = 0;
+    if (dumps.size() > 1u) {
         {
             const juce::SpinLock::ScopedLockType guard(boardLock_);
-            for (int i = 0; i < count; ++i)
-                board_.writePresetBytes(0, i, dumps[static_cast<size_t>(i)].data());
+            for (const auto& d : dumps) {
+                if ((d.bank == 1u || d.bank == 2u) && d.program < 128u) {
+                    if (board_->writePresetBytes(static_cast<int>(d.bank - 1u), static_cast<int>(d.program), d.data.data()))
+                        ++storedRam;
+                }
+            }
         }
-        rebuildPatchManagerBanks();
+        if (storedRam > 0) {
+            for (const auto& d : dumps) {
+                if ((d.bank == 1u || d.bank == 2u) && d.program < 128u)
+                    updateCachedRamPreset(static_cast<int>(d.bank - 1u), static_cast<int>(d.program), d.data.data());
+            }
+            patchLabelSeq_.fetch_add(1u, std::memory_order_release);
+            rebuildPatchManagerBanksInternal(false);
+        }
     }
-    const juce::String msg = "Imported " + juce::String(dumps.size()) + " patch(es) from " + file.getFileName();
-    if (statusOut) *statusOut = msg;
+
+    if (!appliedFirst && storedRam == 0) {
+        if (statusOut)
+            *statusOut = "SysEx queue busy; failed to import " + file.getFileName();
+        setStatusToast("Import failed: SysEx queue busy");
+        return false;
+    }
+
+    juce::String msg = "Imported " + file.getFileName();
+    if (dumps.size() > 1u) {
+        msg = appliedFirst
+                  ? ("Imported " + juce::String(static_cast<int>(dumps.size())) +
+                     " patch(es) (" + juce::String(storedRam) + " to RAM) from " + file.getFileName())
+                  : ("Imported " + juce::String(storedRam) + " patch(es) to RAM from " +
+                     file.getFileName() + " (edit buffer skipped: SysEx queue busy)");
+    }
+    if (statusOut)
+        *statusOut = msg;
     setStatusToast(msg);
     lastSession_.markDirty();
     pushUndoSnapshot("import");
@@ -997,20 +1707,17 @@ bool OpenAMVirusClassicProcessor::exportCurrentSingleSysex(const juce::File& fil
         static_cast<uint8_t>(std::clamp(currentBank_.load(std::memory_order_relaxed), 0, 7) + 1),
         static_cast<uint8_t>(currentProgram_.load(std::memory_order_relaxed) & 127),
         data256.data());
-    file.getParentDirectory().createDirectory();
-    file.deleteFile();
-    auto out = file.createOutputStream();
-    if (out == nullptr)
-        return false;
-    return out->write(syx.data(), syx.size());
+    return suite::LastSessionState::writeFileAtomic(file, syx.data(), syx.size());
 }
 
 OpenAMVirusClassicProcessor::UiSnapshot OpenAMVirusClassicProcessor::captureUiSnapshot(bool freezeScope) const {
     UiSnapshot s;
     {
-        const juce::SpinLock::ScopedLockType guard(telLock_);
-        s = publishedSnap_;
+        std::lock_guard<std::mutex> lk(snapReadMutex_);
+        s = snapBuf_.copyLatest();
     }
+    for (int c = 0; c < 6; ++c)
+        s.outPeak[c] = outPeakNow_[c].load(std::memory_order_relaxed);
     s.pitchBend = pitchBendNow.load(std::memory_order_relaxed);
     s.modWheel = modWheelNow.load(std::memory_order_relaxed);
     s.heldNotesLo = heldNotesLo.load(std::memory_order_relaxed);
@@ -1027,23 +1734,52 @@ OpenAMVirusClassicProcessor::UiSnapshot OpenAMVirusClassicProcessor::captureUiSn
 }
 
 juce::String OpenAMVirusClassicProcessor::getCurrentPatchLabel() const {
+    if (usingUserPatchLabel_.load(std::memory_order_acquire)) {
+        const juce::SpinLock::ScopedLockType guard(telLock_);
+        if (activeUserPatchName_.isNotEmpty())
+            return "[USR] " + activeUserPatchName_;
+    }
     const int bank = std::clamp(currentBank_.load(std::memory_order_relaxed), 0, 8);
     const int prog = std::clamp(currentProgram_.load(std::memory_order_relaxed), 0, 127);
     const juce::String code = juce::String::charToString(kBankLetters[bank]) +
                               juce::String(prog).paddedLeft('0', 3);
-    const juce::String nm = const_cast<OpenAMVirusClassicProcessor*>(this)->getProgramName(prog);
-    return "[" + code + "] " + nm;
+    return "[" + code + "] " + lookupProgramName(bank, prog);
+}
+
+suite::ExtendedSettings OpenAMVirusClassicProcessor::getExtendedSettings() const {
+    std::lock_guard<std::mutex> lk(settingsPublishMutex_);
+    return extSettings_;
+}
+
+juce::File OpenAMVirusClassicProcessor::getUserBanksRoot() const {
+    std::lock_guard<std::mutex> lk(settingsPublishMutex_);
+    return userBanksRoot_;
+}
+
+bool OpenAMVirusClassicProcessor::applyExtendedSettingsInternal(const suite::ExtendedSettings& next) {
+    const auto mode = suite::SafetyLimiter::effectiveMode(next.rt.limiterMode, next.rt.zeroLatencyMode);
+    bool userDirChanged = false;
+    {
+        std::lock_guard<std::mutex> lk(settingsPublishMutex_);
+        const juce::String prevUserDir = extSettings_.userLibraryDir;
+        extSettings_ = next;
+        limiter_.setMode(mode);
+        limiter_.setCeilingDb(extSettings_.rt.limiterCeilingDb);
+        limiter_.setMasterVolumeDb(extSettings_.rt.masterVolumeDb);
+        rtSettings_.publish(extSettings_.rt);
+        if (!suite::LastSessionState::isPluginHelperProcess() && !ownsTempUserBanksRoot_ &&
+            extSettings_.userLibraryDir != prevUserDir) {
+            userBanksRoot_ = makeDefaultUserBanksRoot(extSettings_, ownsTempUserBanksRoot_);
+            userDirChanged = true;
+        }
+    }
+    setLatencySamples(suite::SafetyLimiter::latencyForMode(mode));
+    return userDirChanged;
 }
 
 void OpenAMVirusClassicProcessor::applyExtendedSettings(const suite::ExtendedSettings& next) {
-    extSettings_ = next;
-    const auto mode = suite::SafetyLimiter::effectiveMode(next.rt.limiterMode, next.rt.zeroLatencyMode);
-    limiter_.setMode(mode);
-    limiter_.setCeilingDb(next.rt.limiterCeilingDb);
-    limiter_.setMasterVolumeDb(next.rt.masterVolumeDb);
-    setLatencySamples(suite::SafetyLimiter::latencyForMode(mode));
-    const juce::SpinLock::ScopedLockType guard(boardLock_);
-    board_.setTurboMidi(next.rt.turboMidi);
+    if (applyExtendedSettingsInternal(next))
+        rebuildPatchManagerBanksInternal(false);
 }
 
 std::vector<suite::ParamChoiceItem> OpenAMVirusClassicProcessor::buildParamChoices() const {
@@ -1055,21 +1791,38 @@ std::vector<suite::ParamChoiceItem> OpenAMVirusClassicProcessor::buildParamChoic
 }
 
 void OpenAMVirusClassicProcessor::rebuildPatchManagerBanks() {
+    rebuildPatchManagerBanksInternal(true);
+}
+
+void OpenAMVirusClassicProcessor::rebuildPatchManagerBanksInternal(bool refreshRam) {
+    if (refreshRam)
+        refreshRamBanksFromBoard();
+
+    std::vector<uint8_t> snap;
+    std::array<bool, kNumHwBanks> valid{};
+    {
+        std::lock_guard<std::mutex> lk(bankCacheMutex_);
+        snap = bankCache_;
+        valid = bankCacheValid_;
+    }
+
     std::vector<suite::BankRecord> banks;
-    banks.reserve(10);
-    const juce::SpinLock::ScopedLockType guard(boardLock_);
-    for (int b = 0; b < 9; ++b) {
+    banks.reserve(12);
+    for (int b = 0; b < kNumHwBanks; ++b) {
         suite::BankRecord rec;
         rec.id = kBankNames[b];
         rec.name = kBankNames[b];
         rec.kind = (b >= 2 && b <= 7) ? suite::BankKind::HardwareRom : suite::BankKind::Factory;
         rec.readOnly = (b >= 2 && b <= 7);
         rec.originalIndex = b;
+        if (!valid[static_cast<size_t>(b)]) {
+            banks.push_back(std::move(rec));
+            continue;
+        }
         rec.patches.reserve(128);
+        const uint8_t* bankPtr = snap.data() + static_cast<size_t>(b) * kBankBytes;
         for (int p = 0; p < 128; ++p) {
-            uint8_t raw[256]{};
-            if (!board_.readPresetBytes(b, p, raw))
-                continue;
+            const uint8_t* raw = bankPtr + static_cast<size_t>(p) * 256u;
             suite::PatchRecord pr;
             pr.uri = rec.id + "::" + juce::String(p);
             pr.bankId = rec.id;
@@ -1088,55 +1841,248 @@ void OpenAMVirusClassicProcessor::rebuildPatchManagerBanks() {
         }
         banks.push_back(std::move(rec));
     }
-    if (!userPatches_.empty()) {
-        suite::BankRecord ub;
-        ub.id = "User";
-        ub.name = "User";
-        ub.kind = suite::BankKind::User;
-        ub.readOnly = false;
-        ub.originalIndex = 9;
-        for (size_t i = 0; i < userPatches_.size(); ++i) {
-            suite::PatchRecord pr;
-            pr.uri = "User::" + juce::String(i);
-            pr.bankId = "User";
-            pr.bankIndex = 9;
-            pr.slotIndex = static_cast<int>(i);
-            pr.name = userPatchNames_[i];
-            pr.nativeCategory = userPatchCats_[i];
-            pr.stdCategory = suite::mapNativeCategoryToStandard(pr.nativeCategory);
-            pr.contentHash = suite::fnv1a64(userPatches_[i].data(), 256);
-            pr.readOnly = false;
-            ub.patches.push_back(std::move(pr));
+
+    const auto userRoot = getUserBanksRoot();
+    if (userRoot != juce::File() && userRoot.isDirectory() && !userRoot.isSymbolicLink()) {
+        auto dirs = userRoot.findChildFiles(juce::File::findDirectories, false);
+        dirs.sort();
+        int uIdx = kNumHwBanks;
+        for (const auto& dir : dirs) {
+            if (dir.isSymbolicLink() || !dir.isAChildOf(userRoot) ||
+                dir.getParentDirectory() != userRoot)
+                continue;
+            const auto leaf = dir.getFileName();
+            if (!isSafeLeafToken(leaf))
+                continue;
+            suite::BankRecord ub;
+            ub.id = "user_" + leaf;
+            ub.name = leaf;
+            ub.kind = suite::BankKind::User;
+            ub.readOnly = false;
+            ub.originalIndex = uIdx++;
+            ub.folderPath = dir;
+
+            auto files = dir.findChildFiles(juce::File::findFiles, false, "*.syx");
+            files.sort();
+            int slot = 0;
+            for (const auto& f : files) {
+                if (f.isSymbolicLink() || !f.isAChildOf(dir) || f.getParentDirectory() != dir)
+                    continue;
+                const auto fsz = f.getSize();
+                if (fsz < 267 || fsz > kMaxSysexFileBytes)
+                    continue;
+                suite::PatchRecord pr;
+                pr.uri = f.getFullPathName();
+                pr.bankId = ub.id;
+                pr.bankIndex = ub.originalIndex;
+                pr.slotIndex = slot++;
+                pr.name = f.getFileNameWithoutExtension();
+                pr.nativeCategory = "Off";
+                pr.stdCategory = "Init/Other";
+                pr.readOnly = false;
+                pr.sourceFile = f;
+                if (auto in = f.createInputStream()) {
+                    uint8_t head[267]{};
+                    if (in->read(head, sizeof(head)) == static_cast<int>(sizeof(head))) {
+                        const auto parsed = virusclassic::parseSingleDumpsWithAddressFromSysex(head, sizeof(head));
+                        if (!parsed.empty()) {
+                            pr.nativeCategory = virusclassic::categoryNameForByte(parsed[0].data[251]);
+                            pr.stdCategory = suite::mapNativeCategoryToStandard(pr.nativeCategory);
+                            pr.contentHash = suite::fnv1a64(parsed[0].data.data(), 256);
+                        }
+                    }
+                }
+                ub.patches.push_back(std::move(pr));
+            }
+            banks.push_back(std::move(ub));
         }
-        banks.push_back(std::move(ub));
     }
+
     patchManager_.setBanks(std::move(banks));
 }
 
 bool OpenAMVirusClassicProcessor::loadPatchRecord(const suite::PatchRecord& rec) {
+    if (rec.sourceFile != juce::File() && rec.sourceFile.existsAsFile()) {
+        const auto fsz = rec.sourceFile.getSize();
+        juce::MemoryBlock mb;
+        if (fsz < 267 || fsz > kMaxSysexFileBytes || !rec.sourceFile.loadFileAsData(mb))
+            return false;
+        const auto dumps = virusclassic::parseSingleDumpsWithAddressFromSysex(
+            static_cast<const uint8_t*>(mb.getData()), mb.getSize());
+        if (dumps.empty())
+            return false;
+        const int prevBank = currentBank_.load(std::memory_order_relaxed);
+        const int nextBank = (prevBank == 8) ? 0 : std::clamp(prevBank, 0, 7);
+        const int nextProg = std::clamp(rec.slotIndex, 0, 127);
+        if (!applySingleDumpBytes(dumps[0].data.data(), true))
+            return false;
+        pendingAudioHostProgram_.store(-1, std::memory_order_release);
+        pendingUiHostProgram_.store(-1, std::memory_order_release);
+        currentBank_.store(nextBank, std::memory_order_relaxed);
+        currentProgram_.store(nextProg, std::memory_order_relaxed);
+        setUserPatchLabel(rec.name.isNotEmpty() ? rec.name : rec.sourceFile.getFileNameWithoutExtension());
+        if (isOnMessageThread()) {
+            patchManager_.recordRecent(rec.uri);
+            updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
+            pushUndoSnapshot("load");
+        }
+        return true;
+    }
     if (rec.bankIndex >= 0 && rec.bankIndex <= 8) {
         selectBankAndProgram(rec.bankIndex, rec.slotIndex, true);
         return true;
     }
-    if (rec.bankIndex == 9 && rec.slotIndex >= 0 && static_cast<size_t>(rec.slotIndex) < userPatches_.size()) {
-        return applySingleDumpBytes(userPatches_[static_cast<size_t>(rec.slotIndex)].data(), true);
-    }
     return false;
 }
 
-bool OpenAMVirusClassicProcessor::saveCurrentPatchToUser(const juce::String& name, const juce::String& category) {
+bool OpenAMVirusClassicProcessor::saveCurrentPatchToUserBank(const juce::String& name,
+                                                             const juce::String& category,
+                                                             const juce::String& bankId) {
+    const auto userRoot = getUserBanksRoot();
+    if (userRoot == juce::File())
+        return false;
+    const juce::String targetBankId = bankId.isEmpty() ? juce::String("user_User") : bankId;
+    const auto dir = resolveSafeUserBankDir(userRoot, targetBankId);
+    if (dir == juce::File() || dir.isSymbolicLink())
+        return false;
+    if (!dir.isDirectory() && !dir.createDirectory().wasOk())
+        return false;
+    if (dir.isSymbolicLink())
+        return false;
+
+    const juce::String trimmed = name.trim().isEmpty() ? "User Patch" : name.trim();
+    const juce::String safeStem = sanitizeNewLeafName(trimmed);
+    if (safeStem.isEmpty())
+        return false;
+    const auto dest = resolveSafeChildFile(dir, safeStem + ".syx");
+    if (dest == juce::File() || dest.isSymbolicLink() || dest.isDirectory())
+        return false;
+
     std::array<uint8_t, 256> dump{};
     exportSingleDumpBytes(dump);
-    const juce::String trimmed = name.trim().isEmpty() ? "User Patch" : name.trim();
-    for (int i = 0; i < 10; ++i)
-        dump[static_cast<size_t>(240 + i)] = (i < trimmed.length()) ? static_cast<uint8_t>(trimmed[i]) : ' ';
-    userPatches_.push_back(dump);
-    userPatchNames_.push_back(trimmed);
-    userPatchCats_.push_back(category.isEmpty() ? "Off" : category);
-    rebuildPatchManagerBanks();
+    for (int i = 0; i < 10; ++i) {
+        const auto ch = (i < trimmed.length()) ? trimmed[i] : juce::juce_wchar(' ');
+        dump[static_cast<size_t>(240 + i)] = (ch >= 0x20 && ch <= 0x7E)
+                                                 ? static_cast<uint8_t>(ch)
+                                                 : static_cast<uint8_t>(' ');
+    }
+    const uint8_t catByte = virusclassic::categoryByteForName(category);
+    dump[251] = catByte;
+
+    const auto syx = virusclassic::buildSingleDumpSysex(0x00u, 0x40u, dump.data());
+    if (!suite::LastSessionState::writeFileAtomic(dest, syx.data(), syx.size()))
+        return false;
+
+    {
+        const juce::SpinLock::ScopedLockType eGuard(editBufLock_);
+        savedEditBuffer_ = dump;
+    }
+    const auto catTrim = category.trim();
+    const juce::String desiredCustomCat =
+        (catTrim.isNotEmpty() && !catTrim.equalsIgnoreCase("Off") && catByte == 0u) ? catTrim : juce::String();
+    const juce::String destUri = dest.getFullPathName();
+    auto meta = patchManager_.metadataFor(destUri);
+    if (meta.customCategory != desiredCustomCat) {
+        meta.customCategory = desiredCustomCat;
+        patchManager_.setMetadata(destUri, meta);
+    }
+    setUserPatchLabel(trimmed);
+    rebuildPatchManagerBanksInternal(false);
     setStatusToast("Saved user patch: " + trimmed);
     lastSession_.markDirty();
     return true;
+}
+
+bool OpenAMVirusClassicProcessor::saveCurrentPatchToUser(const juce::String& name, const juce::String& category) {
+    return saveCurrentPatchToUserBank(name, category, "user_User");
+}
+
+bool OpenAMVirusClassicProcessor::createUserPatchBank(const juce::String& name) {
+    const auto userRoot = getUserBanksRoot();
+    if (userRoot == juce::File())
+        return false;
+    const auto safe = sanitizeNewLeafName(name.trim().isEmpty() ? "User Bank" : name);
+    if (safe.isEmpty())
+        return false;
+    const auto dir = resolveSafeUserBankDir(userRoot, "user_" + safe);
+    if (dir == juce::File() || dir.isSymbolicLink() || dir.exists())
+        return false;
+    if (!dir.createDirectory().wasOk())
+        return false;
+    rebuildPatchManagerBanksInternal(false);
+    setStatusToast("Created user bank: " + safe);
+    return true;
+}
+
+bool OpenAMVirusClassicProcessor::renameUserPatchBank(const juce::String& bankId, const juce::String& newName) {
+    const auto userRoot = getUserBanksRoot();
+    const auto src = resolveSafeUserBankDir(userRoot, bankId);
+    if (src == juce::File() || !src.isDirectory() || src.isSymbolicLink())
+        return false;
+    const auto safe = sanitizeNewLeafName(newName);
+    if (safe.isEmpty())
+        return false;
+    const auto dst = resolveSafeUserBankDir(userRoot, "user_" + safe);
+    if (dst == juce::File() || dst == src || dst.exists() || dst.isSymbolicLink())
+        return false;
+    if (!src.moveFileTo(dst))
+        return false;
+    rebuildPatchManagerBanksInternal(false);
+    setStatusToast("Renamed user bank to: " + safe);
+    return true;
+}
+
+bool OpenAMVirusClassicProcessor::duplicateUserPatchBank(const juce::String& bankId) {
+    const auto userRoot = getUserBanksRoot();
+    const auto src = resolveSafeUserBankDir(userRoot, bankId);
+    if (src == juce::File() || !src.isDirectory() || src.isSymbolicLink())
+        return false;
+    const auto base = src.getFileName() + " Copy";
+    juce::File dst;
+    for (int n = 1; n < 1000; ++n) {
+        const auto candidateName = (n == 1) ? base : (base + " " + juce::String(n));
+        const auto candidate = resolveSafeUserBankDir(userRoot, "user_" + candidateName);
+        if (candidate != juce::File() && !candidate.exists() && !candidate.isSymbolicLink()) {
+            dst = candidate;
+            break;
+        }
+    }
+    if (dst == juce::File())
+        return false;
+    if (!src.copyDirectoryTo(dst))
+        return false;
+    rebuildPatchManagerBanksInternal(false);
+    setStatusToast("Duplicated user bank: " + dst.getFileName());
+    return true;
+}
+
+bool OpenAMVirusClassicProcessor::deleteUserPatchBank(const juce::String& bankId) {
+    const auto userRoot = getUserBanksRoot();
+    const auto src = resolveSafeUserBankDir(userRoot, bankId);
+    if (src == juce::File() || !src.isDirectory() || src.isSymbolicLink())
+        return false;
+    if (!src.isAChildOf(userRoot) || src.getParentDirectory() != userRoot)
+        return false;
+    const auto removedName = src.getFileName();
+    if (!src.deleteRecursively())
+        return false;
+    rebuildPatchManagerBanksInternal(false);
+    setStatusToast("Deleted user bank: " + removedName);
+    return true;
+}
+
+void OpenAMVirusClassicProcessor::setUserBanksRoot(const juce::File& dir) {
+    juce::File oldTemp;
+    {
+        std::lock_guard<std::mutex> lk(settingsPublishMutex_);
+        if (ownsTempUserBanksRoot_ && userBanksRoot_ != dir)
+            oldTemp = userBanksRoot_;
+        ownsTempUserBanksRoot_ = false;
+        userBanksRoot_ = dir;
+    }
+    if (oldTemp != juce::File())
+        removeOwnedTempDir(oldTemp);
+    rebuildPatchManagerBanksInternal(false);
 }
 
 bool OpenAMVirusClassicProcessor::revertCurrentPatch() {
@@ -1146,11 +2092,60 @@ bool OpenAMVirusClassicProcessor::revertCurrentPatch() {
     return true;
 }
 
+std::array<uint8_t, 256> OpenAMVirusClassicProcessor::captureEditBufferSnapshot(int bank) const {
+    std::array<uint8_t, 256> editBuf{};
+    if (bank < 8) {
+        exportSingleDumpBytes(editBuf);
+        return editBuf;
+    }
+    const juce::SpinLock::ScopedLockType eGuard(editBufLock_);
+    return savedEditBuffer_;
+}
+
+void OpenAMVirusClassicProcessor::restoreEditBufferAndLabel(int bank, int prog, const juce::String& ebB64,
+                                                            const juce::String& userName) {
+    std::array<uint8_t, 256> editBuf{};
+    bool hasEditBuf = false;
+    if (ebB64.isNotEmpty()) {
+        juce::MemoryBlock eb;
+        if (eb.fromBase64Encoding(ebB64) && eb.getSize() == editBuf.size()) {
+            std::memcpy(editBuf.data(), eb.getData(), editBuf.size());
+            hasEditBuf = true;
+        }
+    }
+    if (!hasEditBuf)
+        readCachedPresetBytes(bank, prog, editBuf.data());
+    maskBytes7Bit(editBuf.data(), editBuf.size());
+    if (bank < 8) {
+        if (editBuf[0] == 0u)
+            editBuf[0] = 0x07u;
+        overlayApvtsOntoEditBuffer(editBuf);
+    }
+    {
+        const juce::SpinLock::ScopedLockType eGuard(editBufLock_);
+        savedEditBuffer_ = editBuf;
+    }
+    if (userName.isNotEmpty()) {
+        setUserPatchLabel(userName);
+        return;
+    }
+    clearUserPatchLabel();
+}
+
 juce::MemoryBlock OpenAMVirusClassicProcessor::capturePatchOnlyState() {
     juce::MemoryBlock mb;
     auto state = apvts_.copyState();
-    state.setProperty("bank", currentBank_.load(std::memory_order_relaxed), nullptr);
+    const int bank = currentBank_.load(std::memory_order_relaxed);
+    state.setProperty("bank", bank, nullptr);
     state.setProperty("prog", currentProgram_.load(std::memory_order_relaxed), nullptr);
+    const auto editBuf = captureEditBufferSnapshot(bank);
+    juce::MemoryBlock eb(editBuf.data(), editBuf.size());
+    state.setProperty("editBuf", eb.toBase64Encoding(), nullptr);
+    if (usingUserPatchLabel_.load(std::memory_order_acquire)) {
+        const juce::SpinLock::ScopedLockType tGuard(telLock_);
+        if (activeUserPatchName_.isNotEmpty())
+            state.setProperty("userPatchName", activeUserPatchName_, nullptr);
+    }
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     if (xml != nullptr)
         copyXmlToBinary(*xml, mb);
@@ -1164,30 +2159,55 @@ void OpenAMVirusClassicProcessor::restorePatchOnlyState(const juce::MemoryBlock&
     if (xml == nullptr)
         return;
     const auto tree = juce::ValueTree::fromXml(*xml);
-    if (!tree.isValid())
+    if (!tree.isValid() || !tree.hasType(apvts_.state.getType()))
         return;
 
     std::map<juce::String, float> lockedVals;
     if (preserveLocked) {
-        for (const auto* s : paramSpecList_) {
-            if (midiCc_.isLocked(s->id)) {
+        for (size_t i = 0; i < paramSpecList_.size(); ++i) {
+            const auto* s = paramSpecList_[i];
+            if (midiCc_.isLocked(paramCcEntryList_[i])) {
                 if (auto* p = apvts_.getParameter(s->id))
                     lockedVals[s->id] = p->getValue();
             }
         }
+        if (getExtendedSettings().rt.lockMasterSection) {
+            if (auto* mp = apvts_.getParameter("master_volume"))
+                lockedVals["master_volume"] = mp->getValue();
+        }
     }
+
+    const int prevBank = currentBank_.load(std::memory_order_relaxed);
+    const int prevProg = currentProgram_.load(std::memory_order_relaxed);
+    const int b = std::clamp(static_cast<int>(tree.getProperty("bank", prevBank)), 0, 8);
+    const int p = std::clamp(static_cast<int>(tree.getProperty("prog", prevProg)), 0, 127);
+
     {
+        const ScopedParamSync sync(*this, kSyncModeFlush);
         const auto suppress = lastSession_.suppressMarkingDirty();
         apvts_.replaceState(tree);
         for (const auto& kv : lockedVals) {
-            if (auto* p = apvts_.getParameter(kv.first))
-                p->setValueNotifyingHost(kv.second);
+            if (auto* param = apvts_.getParameter(kv.first))
+                param->setValueNotifyingHost(kv.second);
+        }
+
+        restoreEditBufferAndLabel(b, p, tree.getProperty("editBuf").toString(),
+                                  tree.getProperty("userPatchName").toString());
+
+        pendingAudioHostProgram_.store(-1, std::memory_order_release);
+        pendingUiHostProgram_.store(-1, std::memory_order_release);
+        currentBank_.store(b, std::memory_order_relaxed);
+        currentProgram_.store(p, std::memory_order_relaxed);
+
+        if (b != prevBank || p != prevProg) {
+            UiCmd c;
+            c.type = UiCmd::Type::SelectBankProg;
+            c.a = static_cast<uint8_t>(b);
+            c.b = static_cast<uint8_t>(p);
+            c.c = preserveLocked ? 1u : 0u;
+            enqueueCmd(c);
         }
     }
-    const int b = tree.getProperty("bank", currentBank_.load(std::memory_order_relaxed));
-    const int p = tree.getProperty("prog", currentProgram_.load(std::memory_order_relaxed));
-    currentBank_.store(std::clamp(b, 0, 8), std::memory_order_relaxed);
-    currentProgram_.store(std::clamp(p, 0, 127), std::memory_order_relaxed);
     lastSession_.markDirty();
 }
 
@@ -1223,8 +2243,11 @@ void OpenAMVirusClassicProcessor::copyActiveAbSlot() {
 }
 
 void OpenAMVirusClassicProcessor::setStatusToast(const juce::String& msg) {
-    const juce::SpinLock::ScopedLockType guard(telLock_);
-    statusToast_ = msg;
+    {
+        const juce::SpinLock::ScopedLockType guard(telLock_);
+        statusToast_ = msg;
+    }
+    statusToastSeq_.fetch_add(1u, std::memory_order_release);
 }
 
 juce::String OpenAMVirusClassicProcessor::getStatusToast() const {
@@ -1233,57 +2256,60 @@ juce::String OpenAMVirusClassicProcessor::getStatusToast() const {
 }
 
 void OpenAMVirusClassicProcessor::forceRenderBoardMs(int ms) {
-    {
-        const juce::SpinLock::ScopedLockType guard(boardLock_);
-        drainCmdRingOnAudioThread();
-        syncChangedParamsToBoard();
-        board_.runMs(ms);
+    const juce::SpinLock::ScopedLockType guard(boardLock_);
+    const auto rt = rtSettings_.copyLatest();
+    if (rt.turboMidi != lastTurboMidi_) {
+        lastTurboMidi_ = rt.turboMidi;
+        board_->setTurboMidi(rt.turboMidi);
     }
-    forceSyncTelemetryNow();
+    drainCmdRingOnAudioThread();
+    applyPendingHostProgramLocked();
+    syncChangedParamsToBoard();
+    board_->runMs(ms);
+    publishTelemetryLocked(0, 0, 0.0f, false);
 }
 
 void OpenAMVirusClassicProcessor::forceSyncTelemetryNow() {
-    virusclassic::VirusClassicBoard::Telemetry hw;
-    {
-        const juce::SpinLock::ScopedLockType guard(boardLock_);
-        hw = board_.captureTelemetry();
-    }
-    const juce::SpinLock::ScopedLockType tGuard(telLock_);
-    std::memcpy(publishedSnap_.lcdLine0, hw.lcdLine0, 17);
-    std::memcpy(publishedSnap_.lcdLine1, hw.lcdLine1, 17);
-    std::memcpy(publishedSnap_.lcdRaw0, hw.lcdRaw0, 16);
-    std::memcpy(publishedSnap_.lcdRaw1, hw.lcdRaw1, 16);
-    std::memcpy(publishedSnap_.lcdCgram, hw.lcdCgram, 64);
-    publishedSnap_.hasLcdRaw = hw.hasLcdRaw;
-    publishedSnap_.ledBits = hw.ledBits;
-    publishedSnap_.lfo1LedPwm = hw.lfo1LedPwm;
-    publishedSnap_.lfo2LedPwm = hw.lfo2LedPwm;
-    publishedSnap_.dspPc = hw.dspPc;
-    publishedSnap_.mcuPc = hw.mcuPc;
-    publishedSnap_.unknownOps = hw.unknownOps;
-    publishedSnap_.dspInsns = hw.dspInsns;
-    publishedSnap_.activeVoices = hw.activeVoices;
-    publishedSnap_.numBanks = hw.numBanks;
-    publishedSnap_.romValid = hw.romValid;
-    publishedSnap_.booted = hw.booted;
+    const juce::SpinLock::ScopedLockType guard(boardLock_);
+    publishTelemetryLocked(0, 0, 0.0f, false);
+}
+
+bool OpenAMVirusClassicProcessor::hasPendingLockReassertForTest() const noexcept {
+    const juce::SpinLock::ScopedLockType guard(boardLock_);
+    return pendingReassertLocks_;
+}
+
+void OpenAMVirusClassicProcessor::captureCurrentEditBufferForTest(uint8_t out256[256]) const {
+    captureCurrentEditBuffer(out256);
 }
 
 void OpenAMVirusClassicProcessor::getStateInformation(juce::MemoryBlock& destData) {
     juce::ValueTree state = apvts_.copyState();
     midiCc_.writeState(state);
 
+    const int bank = currentBank_.load(std::memory_order_relaxed);
     std::unique_ptr<juce::XmlElement> root(new juce::XmlElement("OpenAMVirusClassicPluginState"));
     root->setAttribute("version", 1);
-    root->setAttribute("bank", currentBank_.load(std::memory_order_relaxed));
+    root->setAttribute("bank", bank);
     root->setAttribute("program", currentProgram_.load(std::memory_order_relaxed));
     root->setAttribute("editorW", savedEditorW_.load(std::memory_order_relaxed));
     root->setAttribute("editorH", savedEditorH_.load(std::memory_order_relaxed));
-    if (!usingBundledRom_.load(std::memory_order_relaxed) && customRomPath_.isNotEmpty())
-        root->setAttribute("customRomPath", customRomPath_);
+    {
+        const juce::SpinLock::ScopedLockType tGuard(telLock_);
+        if (!usingBundledRom_.load(std::memory_order_relaxed) && customRomPath_.isNotEmpty())
+            root->setAttribute("customRomPath", customRomPath_);
+        if (usingUserPatchLabel_.load(std::memory_order_acquire) && activeUserPatchName_.isNotEmpty())
+            root->setAttribute("userPatchName", activeUserPatchName_);
+    }
+
+    const auto editBuf = captureEditBufferSnapshot(bank);
+    juce::MemoryBlock eb(editBuf.data(), editBuf.size());
+    root->setAttribute("editBuf", eb.toBase64Encoding());
 
     if (auto apvtsXml = state.createXml())
         root->addChildElement(apvtsXml.release());
-    if (auto extXml = extSettings_.toXml())
+    const auto extCopy = getExtendedSettings();
+    if (auto extXml = extCopy.toXml())
         root->addChildElement(extXml.release());
     if (auto abXml = abSlots_.toXml())
         root->addChildElement(abXml.release());
@@ -1292,7 +2318,7 @@ void OpenAMVirusClassicProcessor::getStateInformation(juce::MemoryBlock& destDat
     juce::MemoryBlock nvMb;
     {
         const juce::SpinLock::ScopedLockType guard(boardLock_);
-        nvMb.append(board_.nvram.data(), board_.nvram.size());
+        nvMb.append(board_->nvram.data(), board_->nvram.size());
     }
     root->setAttribute("nvram128k", nvMb.toBase64Encoding());
     copyXmlToBinary(*root, destData);
@@ -1308,32 +2334,70 @@ void OpenAMVirusClassicProcessor::setStateInformation(const void* data, int size
     // Preserve currently locked parameters (prevLock == true) across recall per unified locking contract.
     std::vector<juce::String> prevLockedIds;
     std::map<juce::String, float> prevLockedVals;
-    for (const auto* s : paramSpecList_) {
-        if (midiCc_.isLocked(s->id)) {
+    for (size_t i = 0; i < paramSpecList_.size(); ++i) {
+        const auto* s = paramSpecList_[i];
+        if (midiCc_.isLocked(paramCcEntryList_[i])) {
             prevLockedIds.emplace_back(s->id);
             if (auto* p = apvts_.getParameter(s->id))
                 prevLockedVals[s->id] = p->getValue();
         }
     }
 
+    const auto prevExt = getExtendedSettings();
+    const bool prevLockMaster = prevExt.rt.lockMasterSection;
+    const float prevMasterDb = prevExt.rt.masterVolumeDb;
+    const int prevLimMode = prevExt.rt.limiterMode;
+    const float prevLimCeil = prevExt.rt.limiterCeilingDb;
+    float prevMasterNorm = 0.0f;
+    bool hasPrevMasterNorm = false;
+    if (prevLockMaster) {
+        if (auto* mp = apvts_.getParameter("master_volume")) {
+            prevMasterNorm = mp->getValue();
+            hasPrevMasterNorm = true;
+        }
+    }
+
     {
+        const ScopedParamSync sync(*this, kSyncModeFlush);
         const auto suppress = lastSession_.suppressMarkingDirty();
+        bool needBankRebuild = false;
+
         const juce::String romPath = root->getStringAttribute("customRomPath");
-        if (romPath.isNotEmpty() && juce::File(romPath).existsAsFile())
-            loadRomFromFile(juce::File(romPath));
+        juce::String curRomPath;
+        {
+            const juce::SpinLock::ScopedLockType tGuard(telLock_);
+            curRomPath = customRomPath_;
+        }
+        const bool shouldLoadRom = romPath.isNotEmpty() &&
+                                   juce::File::isAbsolutePath(romPath) &&
+                                   (usingBundledRom_.load(std::memory_order_relaxed) || romPath != curRomPath) &&
+                                   juce::File(romPath).existsAsFile();
+        if (shouldLoadRom && loadRomFromFileInternal(juce::File(romPath), nullptr, false))
+            needBankRebuild = true;
 
         const juce::String nvB64 = root->getStringAttribute("nvram128k");
         if (nvB64.isNotEmpty()) {
             juce::MemoryBlock nvMb;
             if (nvMb.fromBase64Encoding(nvB64) && nvMb.getSize() == virusclassic::VirusClassicBoard::kNvramSize) {
-                const juce::SpinLock::ScopedLockType guard(boardLock_);
-                board_.restoreNvramState(static_cast<const uint8_t*>(nvMb.getData()), nvMb.getSize());
+                const auto* nvBytes = static_cast<const uint8_t*>(nvMb.getData());
+                bool nvChanged = false;
+                {
+                    const juce::SpinLock::ScopedLockType guard(boardLock_);
+                    const bool same = (board_->nvram.size() == nvMb.getSize() &&
+                                       std::memcmp(board_->nvram.data(), nvBytes, nvMb.getSize()) == 0);
+                    if (!same)
+                        nvChanged = board_->restoreNvramState(nvBytes, nvMb.getSize());
+                }
+                if (nvChanged) {
+                    storeRamBanksToCache(nvBytes + 0x08000u, nvBytes + 0x10000u, nvBytes + 0x18000u);
+                    needBankRebuild = true;
+                }
             }
         }
 
         if (auto* apvtsXml = root->getChildByName(apvts_.state.getType())) {
             const auto tree = juce::ValueTree::fromXml(*apvtsXml);
-            if (tree.isValid()) {
+            if (tree.isValid() && tree.hasType(apvts_.state.getType())) {
                 apvts_.replaceState(tree);
                 midiCc_.restoreState(tree);
             }
@@ -1348,23 +2412,46 @@ void OpenAMVirusClassicProcessor::setStateInformation(const void* data, int size
         }
 
         if (auto* extXml = root->getChildByName("OpenAMExtendedSettings")) {
-            suite::ExtendedSettings next = extSettings_;
+            suite::ExtendedSettings next = getExtendedSettings();
             next.fromXml(extXml);
-            applyExtendedSettings(next);
+            if (prevLockMaster) {
+                next.rt.lockMasterSection = true;
+                next.rt.masterVolumeDb = prevMasterDb;
+                next.rt.limiterMode = prevLimMode;
+                next.rt.limiterCeilingDb = prevLimCeil;
+            }
+            if (applyExtendedSettingsInternal(next))
+                needBankRebuild = true;
+        }
+        if (prevLockMaster && hasPrevMasterNorm) {
+            if (auto* mp = apvts_.getParameter("master_volume"))
+                mp->setValueNotifyingHost(prevMasterNorm);
         }
         abSlots_.fromXml(root->getChildByName("OpenAMAbCompare"));
 
-        currentBank_.store(std::clamp(root->getIntAttribute("bank", 0), 0, 8), std::memory_order_relaxed);
-        currentProgram_.store(std::clamp(root->getIntAttribute("program", 0), 0, 127), std::memory_order_relaxed);
+        const int bank = std::clamp(root->getIntAttribute("bank", 0), 0, 8);
+        const int prog = std::clamp(root->getIntAttribute("program", 0), 0, 127);
+        pendingAudioHostProgram_.store(-1, std::memory_order_release);
+        pendingUiHostProgram_.store(-1, std::memory_order_release);
+        currentBank_.store(bank, std::memory_order_relaxed);
+        currentProgram_.store(prog, std::memory_order_relaxed);
         savedEditorW_.store(std::clamp(root->getIntAttribute("editorW", kDefaultEditorW), 640, 3840),
                             std::memory_order_relaxed);
         savedEditorH_.store(std::clamp(root->getIntAttribute("editorH", kDefaultEditorH), 260, 2160),
                             std::memory_order_relaxed);
-        rebuildPatchManagerBanks();
-        {
-            const juce::SpinLock::ScopedLockType guard(boardLock_);
-            std::fill(lastSentParamVal_.begin(), lastSentParamVal_.end(), -9999);
-        }
+
+        restoreEditBufferAndLabel(bank, prog, root->getStringAttribute("editBuf"),
+                                  root->getStringAttribute("userPatchName"));
+
+        UiCmd sel;
+        sel.type = UiCmd::Type::SelectBankProg;
+        sel.a = static_cast<uint8_t>(bank);
+        sel.b = static_cast<uint8_t>(prog);
+        sel.c = 0u; // ScopedParamSync(kSyncModeFlush) pushes all restored & locked params after exit.
+        enqueueCmd(sel);
+
+        if (needBankRebuild)
+            rebuildPatchManagerBanksInternal(false);
     }
 
     // Call outside suppressMarkingDirty() so explicit external loads mark session dirty when UI is open.

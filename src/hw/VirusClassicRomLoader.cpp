@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 
 #if defined(_WIN32)
  #ifndef NOMINMAX
@@ -27,6 +28,9 @@
 namespace virusclassic {
 
 namespace {
+
+constexpr size_t kMaxInflateBytes  = 32u * 1024u * 1024u;
+constexpr size_t kMaxRomEntryBytes = 8u * 1024u * 1024u;
 
 inline uint16_t readLE16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0] | (uint16_t(p[1]) << 8));
@@ -227,7 +231,7 @@ bool applyVirusClassicSysexFrame(const uint8_t* msg, size_t len,
     const uint32_t lo = msg[7];
     const size_t secOff = (((hi << 2) | (lo & 3u)) * 64u);
     const size_t base = static_cast<size_t>(currentSector) * VirusClassicRomImage::kSectorSize + secOff;
-    if (base + 64 > flash.size())
+    if (secOff + 64u > VirusClassicRomImage::kSectorSize || base + 64u > flash.size())
         return false;
 
     for (size_t k = 0; k < 64; ++k) {
@@ -245,14 +249,17 @@ bool decodeSmfToFlash(const uint8_t* data, size_t size,
     if (!data || size < 14 || std::memcmp(data, "MThd", 4) != 0)
         return false;
     const uint32_t hdrLen = readBE32(data + 4);
-    size_t pos = 8 + hdrLen;
+    if (hdrLen < 6u || uint64_t(hdrLen) > uint64_t(size - 8u))
+        return false;
+    size_t pos = size_t(8u) + size_t(hdrLen);
     int currentSector = -1;
 
-    while (pos + 8 <= size) {
+    while (size - pos >= 8u) {
         const bool isTrack = std::memcmp(data + pos, "MTrk", 4) == 0;
         const uint32_t chunkLen = readBE32(data + pos + 4);
-        pos += 8;
-        const size_t end = std::min(size, pos + size_t(chunkLen));
+        pos += 8u;
+        const size_t avail = size - pos;
+        const size_t end = pos + ((uint64_t(chunkLen) < uint64_t(avail)) ? size_t(chunkLen) : avail);
         if (!isTrack) {
             pos = end;
             continue;
@@ -269,9 +276,9 @@ bool decodeSmfToFlash(const uint8_t* data, size_t size,
             if (st == 0xF0u || st == 0xF7u) {
                 ++p;
                 uint32_t slen = 0;
-                if (!readSmfVlq(data, end, p, slen) || p + slen > end)
+                if (!readSmfVlq(data, end, p, slen) || uint64_t(slen) > uint64_t(end - p))
                     return false;
-                if (st == 0xF0u) {
+                if (st == 0xF0u && (slen == 10u || slen == 137u)) {
                     frame.clear();
                     frame.push_back(0xF0u);
                     frame.insert(frame.end(), data + p, data + p + slen);
@@ -282,9 +289,11 @@ bool decodeSmfToFlash(const uint8_t* data, size_t size,
                 continue;
             }
             if (st == 0xFFu) {
-                p += 2;
+                if (end - p < 2u)
+                    break;
+                p += 2u;
                 uint32_t mlen = 0;
-                if (p > end || !readSmfVlq(data, end, p, mlen) || p + mlen > end)
+                if (!readSmfVlq(data, end, p, mlen) || uint64_t(mlen) > uint64_t(end - p))
                     break;
                 p += mlen;
                 continue;
@@ -377,7 +386,7 @@ bool isSecondMidName(const std::string& lowName) {
 
 bool tryLoadFromZipBuffer(const uint8_t* data, size_t size,
                           const std::string& label, VirusClassicRomImage& out) {
-    if (size < 22)
+    if (!data || size < 22)
         return false;
     const size_t searchStart = (size > 65557) ? (size - 65557) : 0;
     size_t eocd = size;
@@ -395,15 +404,15 @@ bool tryLoadFromZipBuffer(const uint8_t* data, size_t size,
 
     const uint16_t numEntries = readLE16(data + eocd + 10);
     const uint32_t cdOffset = readLE32(data + eocd + 16);
-    if (cdOffset >= size)
+    if (uint64_t(cdOffset) >= uint64_t(size))
         return false;
 
     std::vector<uint8_t> firstMid;
     std::vector<uint8_t> secondMid;
     std::vector<uint8_t> rawBin;
 
-    size_t pos = cdOffset;
-    for (uint16_t e = 0; e < numEntries && pos + 46 <= size; ++e) {
+    size_t pos = size_t(cdOffset);
+    for (uint16_t e = 0; e < numEntries && size - pos >= 46u; ++e) {
         if (readLE32(data + pos) != 0x02014B50u)
             break;
         const uint16_t method = readLE16(data + pos + 10);
@@ -413,10 +422,11 @@ bool tryLoadFromZipBuffer(const uint8_t* data, size_t size,
         const uint16_t extraLen = readLE16(data + pos + 30);
         const uint16_t cmtLen = readLE16(data + pos + 32);
         const uint32_t locOff = readLE32(data + pos + 42);
-        if (pos + 46 + nameLen > size)
+        const size_t entryTotal = size_t(46u) + size_t(nameLen) + size_t(extraLen) + size_t(cmtLen);
+        if (size - pos < entryTotal)
             break;
         const std::string entryName(reinterpret_cast<const char*>(data + pos + 46), nameLen);
-        pos += 46 + nameLen + extraLen + cmtLen;
+        pos += entryTotal;
 
         const std::string low = toLowerCopy(entryName);
         // Never load OS in Chunks/second/ (contains obsolete 512-patch + Demo Song image).
@@ -429,20 +439,37 @@ bool tryLoadFromZipBuffer(const uint8_t* data, size_t size,
                             low.compare(low.size() - 4, 4, ".bin") == 0);
         if (!isFirst && !isSecond && !isBin)
             continue;
-        if (locOff + 30 > size || readLE32(data + locOff) != 0x04034B50u)
+        if (uint64_t(uncompSz) > uint64_t(kMaxRomEntryBytes))
+            continue;
+        if (uint64_t(locOff) > uint64_t(size) || size - size_t(locOff) < 30u)
+            continue;
+        const size_t loc = size_t(locOff);
+        if (readLE32(data + loc) != 0x04034B50u)
             continue;
 
-        const uint16_t lNameLen = readLE16(data + locOff + 26);
-        const uint16_t lExtraLen = readLE16(data + locOff + 28);
-        const size_t dataOff = size_t(locOff) + 30 + lNameLen + lExtraLen;
-        if (dataOff + compSize > size)
+        const uint16_t lNameLen = readLE16(data + loc + 26);
+        const uint16_t lExtraLen = readLE16(data + loc + 28);
+        const size_t localHdrLen = size_t(30u) + size_t(lNameLen) + size_t(lExtraLen);
+        if (localHdrLen > size - loc)
+            continue;
+        const size_t dataOff = loc + localHdrLen;
+        if (uint64_t(compSize) > uint64_t(size - dataOff))
             continue;
 
         std::vector<uint8_t> extracted;
-        if (method == 0)
+        if (method == 0) {
+            if (uint64_t(compSize) > uint64_t(kMaxRomEntryBytes) ||
+                (uncompSz != 0u && compSize != uncompSz))
+                continue;
             extracted.assign(data + dataOff, data + dataOff + compSize);
-        if (method == 8 && !VirusClassicRomLoader::inflateRaw(data + dataOff, compSize, extracted, uncompSz))
-            continue;
+        }
+        if (method == 8) {
+            if (!VirusClassicRomLoader::inflateRaw(data + dataOff, compSize, extracted, uncompSz))
+                continue;
+            if (extracted.size() > kMaxRomEntryBytes ||
+                (uncompSz != 0u && extracted.size() != size_t(uncompSz)))
+                continue;
+        }
         if (method != 0 && method != 8)
             continue;
 
@@ -488,14 +515,17 @@ uint32_t VirusClassicRomLoader::countDspChunkWords(const std::vector<uint8_t>& f
         if (hi == 0xFFu && lo == 0xFFu)
             continue;
         // 8051 DJNZ 16-bit loop counter encoding: lo==0 executes hi<<8 words; lo!=0 executes ((hi-1)<<8)|lo.
-        const uint32_t words = (lo != 0) ? ((uint32_t(hi - 1u) << 8) | uint32_t(lo)) : (uint32_t(hi) << 8);
-        if (3u + words * 3u <= VirusClassicRomImage::kSectorSize)
+        const uint32_t words = (lo != 0) ? ((uint32_t((hi - 1u) & 0xFFu) << 8) | uint32_t(lo))
+                                         : (uint32_t(hi) << 8);
+        if (words <= (VirusClassicRomImage::kSectorSize - 3u) / 3u)
             totalWords += words;
     }
     return totalWords;
 }
 
 uint32_t VirusClassicRomLoader::computeCrc32(const uint8_t* data, size_t size) {
+    if (!data && size > 0)
+        return 0;
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < size; ++i) {
         crc ^= data[i];
@@ -507,6 +537,8 @@ uint32_t VirusClassicRomLoader::computeCrc32(const uint8_t* data, size_t size) {
 
 std::string VirusClassicRomLoader::computeSha1Hex(const uint8_t* data, size_t size) {
     uint32_t h[5] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u };
+    if ((!data && size > 0) || size > std::numeric_limits<size_t>::max() - 72u)
+        return {};
     const uint64_t bitLen = uint64_t(size) * 8ULL;
     const size_t total = ((size + 9 + 63) / 64) * 64;
     std::vector<uint8_t> msg(total, 0);
@@ -562,6 +594,8 @@ std::string VirusClassicRomLoader::computeSha256Hex(const uint8_t* data, size_t 
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
     };
+    if ((!data && size > 0) || size > std::numeric_limits<size_t>::max() - 72u)
+        return {};
     const uint64_t bitLen = uint64_t(size) * 8ULL;
     const size_t total = ((size + 9 + 63) / 64) * 64;
     std::vector<uint8_t> msg(total, 0);
@@ -628,8 +662,13 @@ bool VirusClassicRomLoader::inflateRaw(const uint8_t* src, size_t srcLen,
     };
 
     out.clear();
-    if (expectedLen > 0)
-        out.reserve(expectedLen);
+    if ((!src && srcLen > 0) || expectedLen > kMaxInflateBytes)
+        return false;
+    if (expectedLen > 0) {
+        const size_t scaledCap = (srcLen > kMaxInflateBytes / 16u) ? kMaxInflateBytes : (srcLen * 16u);
+        const size_t reserveCap = std::max<size_t>(scaledCap, 65536u);
+        out.reserve(std::min<size_t>(expectedLen, reserveCap));
+    }
 
     BitReader br{ src, srcLen, 0, 0, 0 };
     int bfinal = 0;
@@ -641,12 +680,14 @@ bool VirusClassicRomLoader::inflateRaw(const uint8_t* src, size_t srcLen,
 
         if (btype == 0) {
             br.alignByte();
-            if (br.pos + 4 > br.size)
+            if (br.size - br.pos < 4u)
                 return false;
             const uint16_t len = readLE16(br.data + br.pos);
             const uint16_t nlen = readLE16(br.data + br.pos + 2);
-            br.pos += 4;
-            if ((len ^ 0xFFFFu) != nlen || br.pos + len > br.size)
+            br.pos += 4u;
+            if ((len ^ 0xFFFFu) != nlen || size_t(len) > br.size - br.pos)
+                return false;
+            if (size_t(len) > kMaxInflateBytes - out.size())
                 return false;
             out.insert(out.end(), br.data + br.pos, br.data + br.pos + len);
             br.pos += len;
@@ -667,9 +708,14 @@ bool VirusClassicRomLoader::inflateRaw(const uint8_t* src, size_t srcLen,
                 return false;
         }
         if (btype == 2) {
-            const int hlit = br.readBits(5) + 257;
-            const int hdist = br.readBits(5) + 1;
-            const int hclen = br.readBits(4) + 4;
+            const int rHlit = br.readBits(5);
+            const int rHdist = br.readBits(5);
+            const int rHclen = br.readBits(4);
+            if (rHlit < 0 || rHdist < 0 || rHclen < 0)
+                return false;
+            const int hlit = rHlit + 257;
+            const int hdist = rHdist + 1;
+            const int hclen = rHclen + 4;
             if (hlit > 286 || hdist > 30 || hclen > 19)
                 return false;
 
@@ -697,16 +743,22 @@ bool VirusClassicRomLoader::inflateRaw(const uint8_t* src, size_t srcLen,
                 if (sym == 16) {
                     if (idx == 0)
                         return false;
-                    const int rep = br.readBits(2) + 3;
-                    if (rep < 3 || idx + rep > hlit + hdist)
+                    const int extra = br.readBits(2);
+                    if (extra < 0)
+                        return false;
+                    const int rep = extra + 3;
+                    if (idx + rep > hlit + hdist)
                         return false;
                     const int prev = lengths[static_cast<size_t>(idx - 1)];
                     for (int r = 0; r < rep; ++r)
                         lengths[static_cast<size_t>(idx++)] = prev;
                     continue;
                 }
-                const int rep = (sym == 17) ? (br.readBits(3) + 3) : (br.readBits(7) + 11);
-                if (rep < 3 || idx + rep > hlit + hdist)
+                const int extra = (sym == 17) ? br.readBits(3) : br.readBits(7);
+                if (extra < 0)
+                    return false;
+                const int rep = ((sym == 17) ? 3 : 11) + extra;
+                if (idx + rep > hlit + hdist)
                     return false;
                 idx += rep;
             }
@@ -720,6 +772,8 @@ bool VirusClassicRomLoader::inflateRaw(const uint8_t* src, size_t srcLen,
             if (sym < 0)
                 return false;
             if (sym < 256) {
+                if (out.size() >= kMaxInflateBytes)
+                    return false;
                 out.push_back(static_cast<uint8_t>(sym));
                 continue;
             }
@@ -741,7 +795,8 @@ bool VirusClassicRomLoader::inflateRaw(const uint8_t* src, size_t srcLen,
             if (dext < 0)
                 return false;
             const size_t dist = static_cast<size_t>(kDistBase[dsym] + dext);
-            if (dist == 0 || dist > out.size())
+            if (dist == 0 || dist > out.size() ||
+                static_cast<size_t>(matchLen) > kMaxInflateBytes - out.size())
                 return false;
             const size_t mpos = out.size() - dist;
             for (int k = 0; k < matchLen; ++k)
