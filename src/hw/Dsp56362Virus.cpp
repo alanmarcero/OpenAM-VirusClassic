@@ -909,7 +909,8 @@ bool Dsp56362Virus::evalCond(uint8_t cc) const {
 
 void Dsp56362Virus::updateAddrReg(uint8_t regIdx, int32_t delta) {
     // DSP56300FM Table 4-2: $XXFFFF linear (mod 2^24), $XX0000 reverse-carry,
-    // $XX0001..$XX7FFF modulo 2..32768, $XX8001..$XXBFFF (0x8000 | (2^k - 1)) multi-wrap modulo.
+    // $XX0001..$XX7FFF modulo 2..32768, $XX8001..$XXBFFF (0x8000 | (2^k - 1)) multi-wrap modulo,
+    // reserved $XX8000 / non-(2^k - 1) / $XXC000..$XXFFFE fall back to linear.
     const uint32_t m16 = m[regIdx] & 0xFFFFu;
     const uint32_t cur = r[regIdx] & kMask24;
     if (m16 == 0xFFFFu) {
@@ -932,8 +933,12 @@ void Dsp56362Virus::updateAddrReg(uint8_t regIdx, int32_t delta) {
         return;
     }
     const uint32_t mVal = m16 & 0x7FFFu;
-    if ((m16 & 0x8000u) != 0u && mVal != 0u && mVal <= 0x3FFFu && (mVal & (mVal + 1u)) == 0u) {
-        r[regIdx] = ((cur & ~mVal) | ((cur + static_cast<uint32_t>(delta)) & mVal)) & kMask24;
+    if ((m16 & 0x8000u) != 0u) {
+        if (mVal != 0u && mVal <= 0x3FFFu && (mVal & (mVal + 1u)) == 0u) {
+            r[regIdx] = ((cur & ~mVal) | ((cur + static_cast<uint32_t>(delta)) & mVal)) & kMask24;
+            return;
+        }
+        r[regIdx] = (cur + static_cast<uint32_t>(delta)) & kMask24;
         return;
     }
     uint32_t p2 = 1u;
@@ -2165,10 +2170,14 @@ VC_COLD_ABI void Dsp56362Virus::execNonParallel(uint32_t op) {
                 const uint8_t reg = static_cast<uint8_t>((op >> 8) & 0x3Fu);
                 const bool b5 = ((op >> 5) & 1u) != 0;
                 const uint32_t bit = op & 0x1Fu;
+                const uint32_t bitMask = 1u << bit;
                 uint32_t v = readReg(reg);
-                sr = (v & (1u << bit)) ? (sr | SR_C) : (sr & ~SR_C);
-                if (pfx == 0xA) { writeReg(reg, b5 ? (v | (1u << bit)) : (v & ~(1u << bit))); return; }
-                if (!b5) writeReg(reg, v ^ (1u << bit));
+                sr = (v & bitMask) ? (sr | SR_C) : (sr & ~SR_C);
+                // Re-read SR after D[n] -> C so bit-n writes preserve the updated carry (and bit 0 ends modified).
+                if (reg == REG_SR)
+                    v = sr;
+                if (pfx == 0xA) { writeReg(reg, b5 ? (v | bitMask) : (v & ~bitMask)); return; }
+                if (!b5) writeReg(reg, v ^ bitMask);
                 return;
             }
             // BCLR/BSET/BCHG/BTST pp / ea / aa
@@ -2366,12 +2375,15 @@ VC_COLD_ABI void Dsp56362Virus::execNonParallel(uint32_t op) {
                     const uint8_t ggg = static_cast<uint8_t>((op >> 1) & 7u);
                     const int dIdx = op & 1;
                     constexpr uint64_t kMask48 = 0x0000FFFFFFFFFFFFULL;
-                    const uint64_t uD = static_cast<uint64_t>(readAcc56(dIdx)) & kMask48;
-                    const uint64_t uS = (ggg == 0u) ? (static_cast<uint64_t>(readAcc56(dIdx ^ 1)) & kMask48)
-                                                    : (static_cast<uint64_t>(readReg(decodeSssReg(ggg))) << 24);
+                    const uint64_t uD48 = static_cast<uint64_t>(readAcc56(dIdx)) & kMask48;
+                    const uint64_t uS48 = (ggg == 0u)
+                        ? (static_cast<uint64_t>(readAcc56(dIdx ^ 1)) & kMask48)
+                        : (static_cast<uint64_t>(readReg(decodeSssReg(ggg)) & kMask24) << 24);
+                    const uint64_t uRes48 = (uD48 - uS48) & kMask48;
                     sr &= ~(SR_C | SR_Z | SR_N | SR_V);
-                    if (uD == uS) sr |= SR_Z;
-                    if (uD < uS) sr |= (SR_C | SR_N);
+                    if (uRes48 == 0ULL) sr |= SR_Z;
+                    if ((uRes48 & (1ULL << 47)) != 0ULL) sr |= SR_N;
+                    if (uD48 < uS48) sr |= SR_C;
                     return;
                 }
             }

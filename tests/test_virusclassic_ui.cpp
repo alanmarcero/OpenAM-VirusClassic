@@ -434,6 +434,55 @@ void testOs490ParamsDeepEditAndUserBanks() {
     check(lockedCount == 30 && stillPendingAfter1 && !proc.hasPendingLockReassertForTest(),
           "30 locked parameters finish pendingReassertLocks_ across audio blocks");
 
+    // Live OS 4.90 Multi selection with default MultiPrgChg=0 (sysRam[0x2456])
+    {
+        auto renderAudioMs = [&](OpenAMVirusClassicProcessor& p, int totalMs) {
+            const int blocks = std::max(1, (totalMs * 48) / 512 + 1);
+            juce::AudioBuffer<float> buf(2, 512);
+            juce::MidiBuffer m;
+            for (int i = 0; i < blocks; ++i) {
+                buf.clear();
+                m.clear();
+                p.processBlock(buf, m);
+            }
+        };
+        OpenAMVirusClassicProcessor mp;
+        mp.prepareToPlay(48000.0, 512);
+        auto st = mp.getExtendedSettings();
+        st.rt.midiOutEnabled = false;
+        mp.applyExtendedSettings(st);
+        check(mp.readSysRamByteForTest(0x2456u) == 0u,
+              "OS 4.90 defaults sysRam[0x2456] (PageC #86 MultiPrgChg) to 0");
+        mp.selectBankAndProgram(8, 1, false);
+        renderAudioMs(mp, 600);
+        const auto m1Snap = mp.captureUiSnapshot(true);
+        check(mp.readSysRamByteForTest(0x7F02u) == 2u && mp.readSysRamByteForTest(0x7F2Du) == 1u &&
+                  mp.readSysRamByteForTest(0x2456u) == 0u &&
+                  juce::String(m1Snap.lcdLine0).contains("M1"),
+              "selectBankAndProgram(8, 1) from Single switches to M1 and restores sysRam[0x2456] to 0");
+        juce::MidiBuffer extPc;
+        extPc.addEvent(juce::MidiMessage::programChange(1, 2), 0);
+        juce::AudioBuffer<float> pcBuf(2, 512);
+        pcBuf.clear();
+        mp.processBlock(pcBuf, extPc);
+        renderAudioMs(mp, 200);
+        check(mp.readSysRamByteForTest(0x7F2Du) == 1u && mp.readSysRamByteForTest(0x2456u) == 0u &&
+                  mp.getCurrentProgram() == 1,
+              "External MIDI PC respects restored MultiPrgChg=0 and leaves Multi at M1");
+        mp.selectBankAndProgram(8, 3, false);
+        mp.selectBankAndProgram(8, 5, false);
+        mp.forceRenderBoardMs(350);
+        check(mp.readSysRamByteForTest(0x7F2Du) == 5u && mp.readSysRamByteForTest(0x2456u) == 0u,
+              "Already-in-Multi coalesced selectBankAndProgram(8, 5) switches to M5 and restores sysRam[0x2456] to 0");
+        // Verify aborting mid-flight back to Single still restores sysRam[0x2456] to 0
+        mp.selectBankAndProgram(8, 2, false);
+        mp.forceRenderBoardMs(15);
+        mp.selectBankAndProgram(0, 0, false);
+        mp.forceRenderBoardMs(300);
+        check(mp.readSysRamByteForTest(0x7F02u) == 0u && mp.readSysRamByteForTest(0x2456u) == 0u,
+              "Switching Multi->Single mid-toggle restores sysRam[0x2456] to 0");
+    }
+
     // Multi-mode switching (bank 8 <-> bank 0)
     proc.selectBankAndProgram(8, 0, true);
     pumpBlock(proc);
@@ -650,7 +699,215 @@ void testReviewFixups() {
           "Open User Banks Folder button is enabled in Settings");
     check(findEnabledBtn(findEnabledBtn, *ed, "Rescan .syx Banks"),
           "Rescan .syx Banks button is enabled in Settings");
+    auto hasButtonWithText = [](auto&& self, juce::Component& root, const juce::String& text) -> bool {
+        if (auto* btn = dynamic_cast<juce::Button*>(&root); btn != nullptr && btn->getButtonText() == text)
+            return true;
+        if (auto* tc = dynamic_cast<juce::TabbedComponent*>(&root)) {
+            for (int t = 0; t < tc->getNumTabs(); ++t) {
+                if (auto* content = tc->getTabContentComponent(t); content != nullptr && self(self, *content, text))
+                    return true;
+            }
+        }
+        for (int i = 0; i < root.getNumChildComponents(); ++i) {
+            if (self(self, *root.getChildComponent(i), text))
+                return true;
+        }
+        return false;
+    };
+    static constexpr const char* kRemovedSettingsButtons[] = {
+        "Enable MPE (Per-Note Bend / Slide CC74 / Pressure)",
+        "Show CC Badges on Mapped Front-Panel Controls",
+        "Show Docked Bottom Hover Parameter Bar",
+        "Show 49-Key On-Screen Keyboard (uncheck for Compact Rack)",
+        "Show Collapsible 8-Macro Strip",
+        "200%"
+    };
+    bool noUnwiredButtons = true;
+    for (const char* label : kRemovedSettingsButtons) {
+        if (hasButtonWithText(hasButtonWithText, *ed, label))
+            noUnwiredButtons = false;
+    }
+    check(noUnwiredButtons, "ExtendedSettingsDialog omits unwired/no-op toggles and clamped 200% zoom");
     ed->setSettingsOverlayVisible(false);
+
+    // exportPatchPackZip (Single Bank A, ROM Bank C, Multi bank 8, and invalid/symlink targets)
+    const auto tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                            .getChildFile("openam_vc_zip_test_" +
+                                          juce::String(static_cast<juce::int64>(
+                                              juce::Random::getSystemRandom().nextInt(10000000))));
+    tmpDir.createDirectory();
+    auto readSingleZipEntry = [&](const juce::File& zipFile, const juce::String& expectedName,
+                                  juce::MemoryBlock& outBytes) {
+        juce::ZipFile zf(zipFile);
+        if (zf.getNumEntries() != 1)
+            return false;
+        const auto* entry = zf.getEntry(0);
+        if (entry == nullptr || entry->filename != expectedName || entry->uncompressedSize != 128 * 267)
+            return false;
+        std::unique_ptr<juce::InputStream> stream(zf.createStreamForEntry(0));
+        if (stream == nullptr)
+            return false;
+        outBytes.reset();
+        return stream->readIntoMemoryBlock(outBytes) && outBytes.getSize() == 128u * 267u;
+    };
+
+    proc.selectBankAndProgram(0, 0, false);
+    const auto bankAZip = tmpDir.getChildFile("bankA.zip");
+    juce::MemoryBlock bankABytes;
+    const bool okA = proc.exportPatchPackZip(bankAZip) &&
+                     readSingleZipEntry(bankAZip, "OpenAM-VirusClassic-BankA.syx", bankABytes);
+    const auto parsedA = okA
+        ? virusclassic::parseSingleDumpsWithAddressFromSysex(
+              static_cast<const uint8_t*>(bankABytes.getData()), bankABytes.getSize())
+        : std::vector<virusclassic::ParsedSingleDump>{};
+    check(okA && parsedA.size() == 128u && parsedA[0].bank == 1u && parsedA[0].program == 0u &&
+              parsedA[127].bank == 1u && parsedA[127].program == 127u &&
+              virusclassic::extractSingleName(parsedA[0].data.data()) == "AutoBendBC",
+          "exportPatchPackZip exports 128 valid Single dumps for Bank A");
+
+    proc.selectBankAndProgram(1, 0, false);
+    const auto bankBZip = tmpDir.getChildFile("bankB.zip");
+    juce::MemoryBlock bankBBytes;
+    const bool okB = proc.exportPatchPackZip(bankBZip) &&
+                     readSingleZipEntry(bankBZip, "OpenAM-VirusClassic-BankB.syx", bankBBytes);
+    const auto parsedB = okB
+        ? virusclassic::parseSingleDumpsWithAddressFromSysex(
+              static_cast<const uint8_t*>(bankBBytes.getData()), bankBBytes.getSize())
+        : std::vector<virusclassic::ParsedSingleDump>{};
+    check(okB && parsedB.size() == 128u && parsedB[0].bank == 2u && parsedB[127].bank == 2u,
+          "exportPatchPackZip exports 128 valid Single dumps for RAM Bank B");
+
+    proc.selectBankAndProgram(2, 0, false);
+    const auto bankCZip = tmpDir.getChildFile("bankC.zip");
+    juce::MemoryBlock bankCBytes;
+    const bool okC = proc.exportPatchPackZip(bankCZip) &&
+                     readSingleZipEntry(bankCZip, "OpenAM-VirusClassic-BankC.syx", bankCBytes);
+    const auto parsedC = okC
+        ? virusclassic::parseSingleDumpsWithAddressFromSysex(
+              static_cast<const uint8_t*>(bankCBytes.getData()), bankCBytes.getSize())
+        : std::vector<virusclassic::ParsedSingleDump>{};
+    check(okC && parsedC.size() == 128u && parsedC[0].bank == 3u && parsedC[127].bank == 3u,
+          "exportPatchPackZip exports 128 valid Single dumps for ROM Bank C");
+
+    proc.selectBankAndProgram(8, 0, false);
+    const auto multiZip = tmpDir.getChildFile("multi.zip");
+    juce::MemoryBlock multiBytes;
+    const bool okM = proc.exportPatchPackZip(multiZip) &&
+                     readSingleZipEntry(multiZip, "OpenAM-VirusClassic-MultiBank.syx", multiBytes);
+    bool allMultiFramesValid = okM;
+    if (okM) {
+        const auto* raw = static_cast<const uint8_t*>(multiBytes.getData());
+        for (int p = 0; p < 128; ++p) {
+            const uint8_t* f = raw + static_cast<size_t>(p) * 267u;
+            const bool frameOk = f[0] == 0xF0u && f[1] == 0x00u && f[2] == 0x20u &&
+                                 f[3] == 0x33u && f[4] == 0x01u && f[5] == 0x10u &&
+                                 f[6] == 0x11u && f[7] == 0x01u && f[8] == static_cast<uint8_t>(p) &&
+                                 f[265] == virusclassic::computeSingleDumpChecksum(f) && f[266] == 0xF7u;
+            if (!frameOk) {
+                allMultiFramesValid = false;
+                break;
+            }
+        }
+    }
+    check(allMultiFramesValid &&
+              virusclassic::extractMultiName(static_cast<const uint8_t*>(multiBytes.getData()) + 9u) == "Sequencer",
+          "exportPatchPackZip exports 128 valid Multi dumps (cmd 0x11) in Multi mode");
+
+    check(!proc.exportPatchPackZip(juce::File()), "exportPatchPackZip rejects empty file");
+    check(!proc.exportPatchPackZip(tmpDir), "exportPatchPackZip rejects directory target");
+    check(!proc.saveCurrentPatchToUserBank("../escape", "Lead", "user_User"),
+          "saveCurrentPatchToUserBank rejects traversal in patch name");
+    check(!proc.createUserPatchBank("../escape"), "createUserPatchBank rejects traversal in bank name");
+
+    const auto outsideDir = tmpDir.getChildFile("outside");
+    outsideDir.createDirectory();
+    const auto outsideTarget = outsideDir.getChildFile("keep.zip");
+    outsideTarget.replaceWithText("keep");
+    const auto symZip = tmpDir.getChildFile("link.zip");
+    if (outsideTarget.createSymbolicLink(symZip, true)) {
+        check(!proc.exportPatchPackZip(symZip) && outsideTarget.loadFileAsString() == "keep",
+              "exportPatchPackZip rejects symlink target without overwriting destination");
+        symZip.deleteFile();
+    }
+    const auto userRoot = proc.getUserBanksRoot();
+    userRoot.createDirectory();
+    const auto symBank = userRoot.getChildFile("SymEscape");
+    if (outsideDir.createSymbolicLink(symBank, true)) {
+        check(!proc.saveCurrentPatchToUserBank("Bad", "Lead", "user_SymEscape"),
+              "saveCurrentPatchToUserBank rejects symlink user bank");
+        check(!proc.deleteUserPatchBank("user_SymEscape") && outsideDir.isDirectory(),
+              "deleteUserPatchBank rejects symlink user bank");
+        symBank.deleteFile();
+    }
+    proc.selectBankAndProgram(0, 0, false);
+
+    // PatchBrowserComponent::selectedBankId() routes Save/Save As into the selected user_* bank (fallback user_User)
+    check(proc.createUserPatchBank("CustomBank"), "createUserPatchBank CustomBank succeeds");
+    ed->setSize(1440, 595);
+    ed->setBrowserOverlayVisible(true);
+    auto findChild = [](auto&& self, juce::Component& root, auto&& pred) -> juce::Component* {
+        if (pred(root))
+            return &root;
+        for (int i = 0; i < root.getNumChildComponents(); ++i) {
+            if (auto* hit = self(self, *root.getChildComponent(i), pred))
+                return hit;
+        }
+        return nullptr;
+    };
+    auto* browser = dynamic_cast<suite::PatchBrowserComponent*>(findChild(
+        findChild, *ed, [](juce::Component& c) { return dynamic_cast<suite::PatchBrowserComponent*>(&c) != nullptr; }));
+    check(browser != nullptr, "PatchBrowserComponent overlay is created");
+    if (browser != nullptr) {
+        check(findEnabledBtn(findEnabledBtn, *browser, "Exp .zip"), "Exp .zip button is enabled in PatchBrowser");
+        auto* bankList = dynamic_cast<juce::ListBox*>(findChild(
+            findChild, *browser, [](juce::Component& c) { return c.getName() == "Banks"; }));
+        auto* nameEdit = dynamic_cast<juce::TextEditor*>(findChild(
+            findChild, *browser, [](juce::Component& c) {
+                auto* te = dynamic_cast<juce::TextEditor*>(&c);
+                return te != nullptr && te->getTextToShowWhenEmpty() == "Patch Name";
+            }));
+        auto* saveBtn = dynamic_cast<juce::TextButton*>(findChild(
+            findChild, *browser, [](juce::Component& c) {
+                auto* tb = dynamic_cast<juce::TextButton*>(&c);
+                return tb != nullptr && tb->getButtonText() == "Save";
+            }));
+        auto* saveAsBtn = dynamic_cast<juce::TextButton*>(findChild(
+            findChild, *browser, [](juce::Component& c) {
+                auto* tb = dynamic_cast<juce::TextButton*>(&c);
+                return tb != nullptr && tb->getButtonText() == "Save As";
+            }));
+        check(bankList != nullptr && nameEdit != nullptr && saveBtn != nullptr && saveAsBtn != nullptr,
+              "PatchBrowser exposes Banks list, Patch Name editor, Save, and Save As buttons");
+        if (bankList != nullptr && nameEdit != nullptr && saveBtn != nullptr && saveAsBtn != nullptr) {
+            auto selectBankById = [&](const juce::String& targetId) {
+                auto* model = bankList->getListBoxModel();
+                if (model == nullptr)
+                    return false;
+                for (int r = 0; r < model->getNumRows(); ++r) {
+                    bankList->selectRow(r);
+                    if (browser->selectedBankId() == targetId)
+                        return true;
+                }
+                return false;
+            };
+            check(selectBankById("user_CustomBank"), "PatchBrowser selects user_CustomBank via selectedBankId()");
+            nameEdit->setText("InCustom", false);
+            if (saveBtn->onClick) saveBtn->onClick();
+            check(userRoot.getChildFile("CustomBank").getChildFile("InCustom.syx").existsAsFile() &&
+                      !userRoot.getChildFile("User").getChildFile("InCustom.syx").existsAsFile(),
+                  "onSavePatch saves into selected non-default user_* bank");
+
+            check(selectBankById("Bank A (RAM)"), "PatchBrowser selects Bank A (RAM) via selectedBankId()");
+            nameEdit->setText("InDefault", false);
+            if (saveAsBtn->onClick) saveAsBtn->onClick();
+            check(userRoot.getChildFile("User").getChildFile("InDefault.syx").existsAsFile(),
+                  "onSavePatchAs falls back to user_User when a non-user bank is selected");
+        }
+    }
+    ed->setBrowserOverlayVisible(false);
+    check(proc.deleteUserPatchBank("user_CustomBank"), "Cleanup user_CustomBank");
+    check(proc.deleteUserPatchBank("user_User"), "Cleanup user_User");
+    tmpDir.deleteRecursively();
 }
 
 } // namespace

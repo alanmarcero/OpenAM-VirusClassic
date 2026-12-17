@@ -229,6 +229,27 @@ void OpenAMVirusClassicEditor::promptExportSyx() {
         });
 }
 
+void OpenAMVirusClassicEditor::promptExportZip() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Export Current Patch Bank (.zip)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+            .getChildFile("virusclassic-bank.zip"),
+        "*.zip");
+    const auto safe = juce::Component::SafePointer<OpenAMVirusClassicEditor>(this);
+    fileChooser_->launchAsync(
+        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe](const juce::FileChooser& fc) {
+            if (safe == nullptr)
+                return;
+            auto dest = fc.getResult();
+            if (dest == juce::File())
+                return;
+            if (!dest.hasFileExtension(".zip"))
+                dest = dest.withFileExtension(".zip");
+            (void)safe->processor_.exportPatchPackZip(dest);
+        });
+}
+
 void OpenAMVirusClassicEditor::setBrowserOverlayVisible(bool show) {
     const bool visible = (patchBrowser_ != nullptr && patchBrowser_->isVisible());
     if (show != visible)
@@ -269,7 +290,10 @@ void OpenAMVirusClassicEditor::togglePatchBrowser() {
             processor_.uiPanic();
         };
         cb.onSavePatch = [this](const juce::String& name, const juce::String& cat) {
-            processor_.saveCurrentPatchToUserBank(name, cat, "user_User");
+            const auto selBank = (patchBrowser_ != nullptr) ? patchBrowser_->selectedBankId() : juce::String();
+            const auto bankId = selBank.startsWith("user_") ? selBank : juce::String("user_User");
+            if (!processor_.saveCurrentPatchToUserBank(name, cat, bankId))
+                return;
             panel_.refreshFromProcessor();
             if (patchBrowser_ != nullptr) patchBrowser_->reload();
         };
@@ -293,6 +317,7 @@ void OpenAMVirusClassicEditor::togglePatchBrowser() {
         };
         cb.onImportFiles = [this]() { promptImportSyx(); };
         cb.onExportSyx = [this]() { promptExportSyx(); };
+        cb.onExportZip = [this]() { promptExportZip(); };
         cb.onCreateUserBank = [this](const juce::String& name) { processor_.createUserPatchBank(name); };
         cb.onRenameUserBank = [this](const juce::String& bankId, const juce::String& newName) {
             processor_.renameUserPatchBank(bankId, newName);

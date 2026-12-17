@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
     if(NOT CMAKE_OSX_ARCHITECTURES)
         set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
     endif()
@@ -170,49 +170,33 @@ if(OPENAMVIRUSCLASSIC_BUILD_PLUGIN)
     openam_add_clap_target(OpenAMVirusClassic "com.alanmarcero.openamvirusclassic" instrument synthesizer polyphonic stereo)
     openam_sign_macos_bundles(OpenAMVirusClassic)
 
+    # Reuse OpenAMVirusClassic's _SharedCode static archive so plugin sources and JUCE modules compile once.
+    function(openam_virusclassic_add_console_tool TARGET_NAME SOURCE_FILE)
+        add_executable(${TARGET_NAME} "${SOURCE_FILE}")
+        target_include_directories(${TARGET_NAME} PRIVATE
+            $<TARGET_PROPERTY:OpenAMVirusClassic,INCLUDE_DIRECTORIES>)
+        target_compile_definitions(${TARGET_NAME} PRIVATE
+            JucePlugin_Build_Standalone=0
+            $<$<PLATFORM_ID:Windows>:_CONSOLE=1>)
+        set_target_properties(${TARGET_NAME} PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${TARGET_NAME}_artefacts/$<CONFIG>"
+            C_VISIBILITY_PRESET hidden
+            CXX_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN TRUE)
+        if(NOT MSVC)
+            target_compile_options(${TARGET_NAME} PRIVATE -iquote "${CMAKE_CURRENT_SOURCE_DIR}")
+        endif()
+        target_link_libraries(${TARGET_NAME} PRIVATE OpenAMVirusClassic)
+    endfunction()
+
     option(OPENAMVIRUSCLASSIC_SNAPSHOT "Build OpenAMVirusClassicShot headless screenshot & verify tool" ON)
     if(OPENAMVIRUSCLASSIC_SNAPSHOT)
-        juce_add_console_app(OpenAMVirusClassicShot PRODUCT_NAME "OpenAMVirusClassicShot")
-        target_sources(OpenAMVirusClassicShot PRIVATE tools/snapshot.cpp ${VC_PLUGIN_SOURCES})
-        target_include_directories(OpenAMVirusClassicShot PRIVATE src)
-        target_compile_definitions(OpenAMVirusClassicShot PRIVATE
-            JUCE_WEB_BROWSER=0
-            JUCE_USE_CURL=0
-            JUCE_DISPLAY_SPLASH_SCREEN=0
-            JUCE_REPORT_APP_USAGE=0
-            JUCE_STANDALONE_APPLICATION=1
-            JucePlugin_Build_Standalone=0
-            JUCE_MODAL_LOOPS_PERMITTED=1
-            OPENAM_VIRUSCLASSIC_TRADEMARK_FREE=${VC_TM_FLAG})
-        target_link_libraries(OpenAMVirusClassicShot PRIVATE
-            virusclassic_core
-            VirusClassicFonts
-            juce::juce_audio_utils
-            juce::juce_gui_extra
-            $<$<PLATFORM_ID:Linux>:atomic>
-            juce::juce_recommended_config_flags)
+        openam_virusclassic_add_console_tool(OpenAMVirusClassicShot tools/snapshot.cpp)
         add_test(NAME virusclassic_suite_checks COMMAND OpenAMVirusClassicShot --verify-ui)
     endif()
 
     if(OPENAMVIRUSCLASSIC_BUILD_TESTS)
-        juce_add_console_app(test_virusclassic_ui PRODUCT_NAME "test_virusclassic_ui")
-        target_sources(test_virusclassic_ui PRIVATE tests/test_virusclassic_ui.cpp ${VC_PLUGIN_SOURCES})
-        target_include_directories(test_virusclassic_ui PRIVATE src)
-        target_compile_definitions(test_virusclassic_ui PRIVATE
-            JUCE_WEB_BROWSER=0
-            JUCE_USE_CURL=0
-            JUCE_DISPLAY_SPLASH_SCREEN=0
-            JUCE_REPORT_APP_USAGE=0
-            JUCE_STANDALONE_APPLICATION=1
-            JucePlugin_Build_Standalone=0
-            OPENAM_VIRUSCLASSIC_TRADEMARK_FREE=${VC_TM_FLAG})
-        target_link_libraries(test_virusclassic_ui PRIVATE
-            virusclassic_core
-            VirusClassicFonts
-            juce::juce_audio_utils
-            juce::juce_gui_extra
-            $<$<PLATFORM_ID:Linux>:atomic>
-            juce::juce_recommended_config_flags)
+        openam_virusclassic_add_console_tool(test_virusclassic_ui tests/test_virusclassic_ui.cpp)
         add_test(NAME test_virusclassic_ui COMMAND test_virusclassic_ui)
     endif()
 endif()

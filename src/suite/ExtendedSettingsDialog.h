@@ -14,12 +14,12 @@
 namespace suite
 {
 
-// Unified Commercial Extended Settings Overlay/Modal for dry analog synth path (no Post-FX):
-// Tab 0: Audio / MIDI (Standalone device/driver/buffers 32..1024/RT latency/ASIO/Test/WAV Rec/Metro + MIDI In/Out/NRPN)
-// Tab 1: Engine / Quality (Zero Latency, RT/Offline 1x/2x/4x, Live PDC readout, Limiter + Ceiling dB, Poly 1..36, Steal, Priority, Dispersion)
-// Tab 2: Expression / Tuning (Velocity/AT curves, MPE zone/channels/PB, MTS-ESP, Scala/KBM/TUN, A4 Hz/Cents, Scale Lock Root+Type)
-// Tab 3: MIDI Learn & Macros (Editable CC Mapping Table, Wiggle Learn, CC Badges, Built-in/XML Profiles, 8-Macro 4-target editor)
-// Tab 4: Interface / Accessibility (Zoom presets, Collapsible KB, QWERTY, Theme, Scroll Wheel, Tooltips/Hover, Reduced Motion, User Banks)
+// Extended Settings overlay exposing only live, wired controls for OpenAM-VirusClassic:
+// Tab 0: Audio / MIDI (MIDI channel/PC/sustain/out/SysEx toggles + Standalone audio/MIDI setup)
+// Tab 1: Engine / Quality (Zero Latency, Limiter + Ceiling dB, Master Vol + Lock, Turbo MIDI, Live PDC)
+// Tab 2: Expression / Tuning (Velocity curve, MTS-ESP live status, optional tuning file callbacks)
+// Tab 3: MIDI Learn (Editable CC Mapping Table, Min/Max/Curve/Invert, Unmap/Unlock, XML Profiles)
+// Tab 4: Interface (QWERTY, Scroll Wheel, Tooltips, Reduced Motion, Theme, Zoom, User Banks, ROM)
 // Tab 5: Guide (Quick-Start & Shortcuts)
 class ExtendedSettingsDialog final : public juce::Component
 {
@@ -48,18 +48,17 @@ public:
     ExtendedSettingsDialog(ExtendedSettings initial,
                            MidiCcMapping *midiCc,
                            const MtsEspClient *mts,
-                           std::vector<ParamChoiceItem> paramChoices,
+                           std::vector<ParamChoiceItem> /*paramChoices*/,
                            Callbacks cb,
                            const juce::String &pluginName = "OpenAM-VirusClassic")
         : settings_(std::move(initial)),
           midiCc_(midiCc),
           mts_(mts),
-          paramChoices_(std::move(paramChoices)),
           cb_(std::move(cb)),
           pluginName_(pluginName)
     {
         setTitle("Extended Settings");
-        setDescription("Audio, MIDI, Engine Quality, MPE, Microtuning, MIDI Learn, Macros, and Interface Settings");
+        setDescription("Audio, MIDI, Engine, Expression, MIDI Learn, and Interface Settings");
         setWantsKeyboardFocus(true);
 
         closeBtn_.setButtonText("Close");
@@ -71,7 +70,7 @@ public:
         tabs_.addTab("Audio / MIDI", juce::Colour(0xff1e222a), buildAudioMidiTab(), true);
         tabs_.addTab("Engine / Quality", juce::Colour(0xff1e222a), buildEngineQualityTab(), true);
         tabs_.addTab("Expression / Tuning", juce::Colour(0xff1e222a), buildExpressionTuningTab(), true);
-        tabs_.addTab("MIDI Learn & Macros", juce::Colour(0xff1e222a), buildLearnMacrosTab(), true);
+        tabs_.addTab("MIDI Learn", juce::Colour(0xff1e222a), buildLearnTab(), true);
         tabs_.addTab("Interface", juce::Colour(0xff1e222a), buildInterfaceTab(), true);
         tabs_.addTab("Guide", juce::Colour(0xff1e222a), buildGuideTab(), true);
         addAndMakeVisible(tabs_);
@@ -250,19 +249,6 @@ private:
         addToggle("Enable Virus SysEx Parameter Input", settings_.rt.nrpnEnabled,
                   [this](bool v) { settings_.rt.nrpnEnabled = v; emitChange(); });
 
-        auto *pbLbl = new juce::Label({}, "Pitch Bend Override (0=Patch):");
-        pbLbl->setBounds(12, y, 185, 22);
-        page->addAndMakeVisible(pbLbl);
-        auto *pbSlider = new juce::Slider(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
-        pbSlider->setRange(0.0, 48.0, 1.0);
-        pbSlider->setValue(settings_.rt.pitchBendRangeOverride, juce::dontSendNotification);
-        pbSlider->setBounds(200, y, 130, 22);
-        pbSlider->onValueChange = [this, pbSlider]() {
-            settings_.rt.pitchBendRangeOverride = juce::roundToInt(pbSlider->getValue());
-            emitChange();
-        };
-        page->addAndMakeVisible(pbSlider);
-
         // Right column: Standalone Audio & Multi-port MIDI Device Setup
         auto &bridge = StandaloneAudioBridge::instance();
         const int rightX = 352;
@@ -353,7 +339,7 @@ private:
         auto *page = new OwnedPage();
         int y = 10;
 
-        auto *zl = new juce::ToggleButton("Zero-Latency Mode (forces 1x oversampling & 0-sample limiter)");
+        auto *zl = new juce::ToggleButton("Zero-Latency Mode (forces 0-sample limiter)");
         zl->setToggleState(settings_.rt.zeroLatencyMode, juce::dontSendNotification);
         zl->setBounds(12, y, 440, 22);
         zl->onClick = [this, zl]() {
@@ -403,12 +389,6 @@ private:
             return s;
         };
 
-        addCombo(12, y, "Realtime Oversampling:", {"1x (0 smp)", "2x Half-Band", "4x Half-Band"},
-                 settings_.rt.realtimeQuality, [this](int idx) { settings_.rt.realtimeQuality = idx; emitChange(); });
-        addCombo(376, y, "Offline (isNonRealtime):", {"1x (0 smp)", "2x Half-Band", "4x Half-Band"},
-                 settings_.rt.offlineQuality, [this](int idx) { settings_.rt.offlineQuality = idx; emitChange(); });
-        y += 30;
-
         const int initLimMode = static_cast<int>(
             SafetyLimiter::effectiveMode(settings_.rt.limiterMode, settings_.rt.zeroLatencyMode));
         limiterModeBox_ = addCombo(12, y, "Safety Limiter Mode:",
@@ -438,23 +418,9 @@ private:
         page->addAndMakeVisible(lockMaster);
         y += 30;
 
-        pdcReadoutLabel_ = new juce::Label({}, "Active DAW PDC Latency: "
-                                               + juce::String(cb_.getLivePdcSamples ? cb_.getLivePdcSamples() : 0) + " samples");
-        pdcReadoutLabel_->setBounds(12, y, 420, 22);
-        page->addAndMakeVisible(pdcReadoutLabel_);
-        y += 30;
-
-        addSlider(12, y, "Max Polyphony (0=Patch):", 0.0, 36.0, 1.0, std::min(36, settings_.rt.polyphonyLimit),
-                  [this](double v) { settings_.rt.polyphonyLimit = juce::roundToInt(v); emitChange(); });
-        addCombo(376, y, "Voice Steal Priority:", {"Oldest", "Quietest", "Lowest", "Highest"},
-                 settings_.rt.voiceStealPriority, [this](int idx) { settings_.rt.voiceStealPriority = idx; emitChange(); });
-        y += 30;
-
-        addCombo(12, y, "Mono Note Priority:", {"Last", "Low", "High"},
-                 settings_.rt.notePriority, [this](int idx) { settings_.rt.notePriority = idx; emitChange(); });
         auto *turboMidi = new juce::ToggleButton("Turbo MIDI (vs 31.25 kbps UART)");
         turboMidi->setToggleState(settings_.rt.turboMidi, juce::dontSendNotification);
-        turboMidi->setBounds(376, y, 344, 22);
+        turboMidi->setBounds(12, y, 344, 22);
         turboMidi->onClick = [this, turboMidi]() {
             settings_.rt.turboMidi = turboMidi->getToggleState();
             emitChange();
@@ -462,10 +428,18 @@ private:
         page->addAndMakeVisible(turboMidi);
         y += 30;
 
-        addSlider(12, y, "Analog Voice Dispersion:", 0.0, 1.0, 0.01, settings_.rt.vintageDrift,
-                  [this](double v) { settings_.rt.vintageDrift = static_cast<float>(v); emitChange(); });
-        addSlider(376, y, "Stereo Voice Spread:", 0.0, 1.0, 0.01, settings_.rt.voiceSpread,
-                  [this](double v) { settings_.rt.voiceSpread = static_cast<float>(v); emitChange(); });
+        pdcReadoutLabel_ = new juce::Label({}, "Active DAW PDC Latency: "
+                                               + juce::String(cb_.getLivePdcSamples ? cb_.getLivePdcSamples() : 0) + " samples");
+        pdcReadoutLabel_->setBounds(12, y, 420, 22);
+        page->addAndMakeVisible(pdcReadoutLabel_);
+        y += 32;
+
+        auto *hwNote = new juce::Label({},
+            "DSP56362 runs at native 46,875 Hz (resampled to host rate). "
+            "Polyphony (24 voices), voice stealing, and analog drift are controlled by OS 4.90 firmware.");
+        hwNote->setJustificationType(juce::Justification::topLeft);
+        hwNote->setBounds(12, y, 700, 40);
+        page->addAndMakeVisible(hwNote);
 
         return page;
     }
@@ -491,97 +465,27 @@ private:
 
         addSlider("Velocity Curve:", -1.0, 1.0, 0.05, settings_.rt.velocityCurve,
                   [this](double v) { settings_.rt.velocityCurve = static_cast<float>(v); emitChange(); });
-        addSlider("Aftertouch Curve:", -1.0, 1.0, 0.05, settings_.rt.aftertouchCurve,
-                  [this](double v) { settings_.rt.aftertouchCurve = static_cast<float>(v); emitChange(); });
-
-        auto *mpeOn = new juce::ToggleButton("Enable MPE (Per-Note Bend / Slide CC74 / Pressure)");
-        mpeOn->setToggleState(settings_.rt.mpeEnabled, juce::dontSendNotification);
-        mpeOn->setBounds(12, y, 355, 22);
-        mpeOn->onClick = [this, mpeOn]() { settings_.rt.mpeEnabled = mpeOn->getToggleState(); emitChange(); };
-        page->addAndMakeVisible(mpeOn);
-        y += 26;
-
-        auto *zoneLbl = new juce::Label({}, "MPE Zone:");
-        zoneLbl->setBounds(12, y, 160, 22);
-        page->addAndMakeVisible(zoneLbl);
-        auto *zoneBox = new juce::ComboBox();
-        zoneBox->addItem("Lower Zone (Ch 1 Master)", 1);
-        zoneBox->addItem("Upper Zone (Ch 16 Master)", 2);
-        zoneBox->setSelectedId(settings_.rt.mpeLowerZone ? 1 : 2, juce::dontSendNotification);
-        zoneBox->setBounds(176, y, 190, 22);
-        zoneBox->onChange = [this, zoneBox]() {
-            settings_.rt.mpeLowerZone = (zoneBox->getSelectedId() == 1);
-            emitChange();
-        };
-        page->addAndMakeVisible(zoneBox);
-        y += 28;
-
-        addSlider("MPE Member Channels:", 1.0, 15.0, 1.0, settings_.rt.mpeMemberChannels,
-                  [this](double v) { settings_.rt.mpeMemberChannels = juce::roundToInt(v); emitChange(); });
-        addSlider("MPE Pitch Bend (st):", 1.0, 96.0, 1.0, settings_.rt.mpePitchBendRange,
-                  [this](double v) { settings_.rt.mpePitchBendRange = juce::roundToInt(v); emitChange(); });
-
-        addSlider("Master A4 (Hz):", 415.0, 466.0, 0.1, settings_.rt.masterTuneA4Hz,
-                  [this](double v) { settings_.rt.masterTuneA4Hz = v; emitChange(); });
-        addSlider("Fine Tune (cents):", -100.0, 100.0, 0.5, settings_.rt.masterTuneCents,
-                  [this](double v) { settings_.rt.masterTuneCents = v; emitChange(); });
-
-        // Right column: Scale Lock + MTS-ESP + Scala / KBM / TUN
-        const int rx = 394;
-        int ry = 10;
-
-        auto *rootLbl = new juce::Label({}, "Scale Lock Root:");
-        rootLbl->setBounds(rx, ry, 120, 22);
-        page->addAndMakeVisible(rootLbl);
-        auto *rootBox = new juce::ComboBox();
-        static constexpr const char *kRoots[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-        for (int i = 0; i < 12; ++i)
-            rootBox->addItem(kRoots[i], i + 1);
-        rootBox->setSelectedId(std::clamp(settings_.rt.scaleLockRoot, 0, 11) + 1, juce::dontSendNotification);
-        rootBox->setBounds(rx + 124, ry, 195, 22);
-        rootBox->onChange = [this, rootBox]() {
-            const int id = rootBox->getSelectedId();
-            if (id <= 0)
-                return;
-            settings_.rt.scaleLockRoot = std::clamp(id - 1, 0, 11);
-            emitChange();
-        };
-        page->addAndMakeVisible(rootBox);
-        ry += 28;
-
-        auto *scaleLbl = new juce::Label({}, "Scale Lock Type:");
-        scaleLbl->setBounds(rx, ry, 120, 22);
-        page->addAndMakeVisible(scaleLbl);
-        auto *scaleBox = new juce::ComboBox();
-        const juce::StringArray scales = {
-            "Off", "Major", "Minor", "Dorian", "Phrygian", "Lydian", "Mixolydian",
-            "Pentatonic", "Minor Pent", "Harmonic Min", "Whole Tone", "Blues"
-        };
-        for (int i = 0; i < scales.size(); ++i)
-            scaleBox->addItem(scales[i], i + 1);
-        scaleBox->setSelectedId(std::clamp(settings_.rt.scaleLockType, 0, scales.size() - 1) + 1, juce::dontSendNotification);
-        scaleBox->setBounds(rx + 124, ry, 195, 22);
-        scaleBox->onChange = [this, scaleBox]() {
-            const int id = scaleBox->getSelectedId();
-            if (id <= 0)
-                return;
-            settings_.rt.scaleLockType = std::clamp(id - 1, 0, 11);
-            emitChange();
-        };
-        page->addAndMakeVisible(scaleBox);
-        ry += 34;
+        y += 8;
 
         mtsStatusLabel_ = new juce::Label({}, formatMtsStatus());
-        mtsStatusLabel_->setBounds(rx, ry, 325, 34);
+        mtsStatusLabel_->setBounds(12, y, 360, 34);
         page->addAndMakeVisible(mtsStatusLabel_);
-        ry += 40;
+        y += 40;
 
+        auto *tuneNote = new juce::Label({},
+            "Master tune and temperament follow OS 4.90 firmware (CTRL -> Master Tune / Pure Tuning).");
+        tuneNote->setJustificationType(juce::Justification::topLeft);
+        tuneNote->setBounds(12, y, 360, 44);
+        page->addAndMakeVisible(tuneNote);
+
+        const int rx = 394;
+        int ry = 10;
         auto addTuneBtn = [&](const juce::String &txt, const juce::String &ext, std::function<void(const juce::File &)> fn) {
+            if (!fn)
+                return;
             auto *b = new juce::TextButton(txt);
             b->setBounds(rx, ry, 210, 24);
-            b->setEnabled(static_cast<bool>(fn));
             b->onClick = [this, ext, fn = std::move(fn)]() {
-                if (!fn) return;
                 fileChooser_ = std::make_unique<juce::FileChooser>("Select Tuning File",
                     juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), ext);
                 const juce::Component::SafePointer<ExtendedSettingsDialog> safe(this);
@@ -600,16 +504,17 @@ private:
         addTuneBtn("Load Keyboard Map (.kbm)...", "*.kbm", cb_.onLoadKbm);
         addTuneBtn("Load AnaMark (.tun)...", "*.tun", cb_.onLoadTun);
 
-        auto *rstBtn = new juce::TextButton("Reset to 12-TET (A4=440)");
-        rstBtn->setBounds(rx, ry, 210, 24);
-        rstBtn->setEnabled(static_cast<bool>(cb_.onResetTuning));
-        rstBtn->onClick = [this]() { if (cb_.onResetTuning) cb_.onResetTuning(); };
-        page->addAndMakeVisible(rstBtn);
+        if (cb_.onResetTuning) {
+            auto *rstBtn = new juce::TextButton("Reset to 12-TET (A4=440)");
+            rstBtn->setBounds(rx, ry, 210, 24);
+            rstBtn->onClick = [this]() { if (cb_.onResetTuning) cb_.onResetTuning(); };
+            page->addAndMakeVisible(rstBtn);
+        }
 
         return page;
     }
 
-    juce::Component *buildLearnMacrosTab()
+    juce::Component *buildLearnTab()
     {
         auto *page = new OwnedPage();
 
@@ -695,17 +600,8 @@ private:
         };
         page->addAndMakeVisible(unlockBtn);
 
-        auto *badgeToggle = new juce::ToggleButton("Show CC Badges on Mapped Front-Panel Controls");
-        badgeToggle->setToggleState(settings_.ccBadgesEnabled, juce::dontSendNotification);
-        badgeToggle->setBounds(12, 220, 340, 22);
-        badgeToggle->onClick = [this, badgeToggle]() {
-            settings_.ccBadgesEnabled = badgeToggle->getToggleState();
-            emitChange();
-        };
-        page->addAndMakeVisible(badgeToggle);
-
         auto *saveProf = new juce::TextButton("Save Profile...");
-        saveProf->setBounds(12, 250, 108, 24);
+        saveProf->setBounds(12, 224, 108, 24);
         saveProf->setEnabled(static_cast<bool>(cb_.onSaveCcProfile));
         saveProf->onClick = [this]() {
             if (!cb_.onSaveCcProfile) return;
@@ -723,7 +619,7 @@ private:
         page->addAndMakeVisible(saveProf);
 
         auto *loadProf = new juce::TextButton("Load Profile...");
-        loadProf->setBounds(126, 250, 108, 24);
+        loadProf->setBounds(126, 224, 108, 24);
         loadProf->setEnabled(static_cast<bool>(cb_.onLoadCcProfile));
         loadProf->onClick = [this]() {
             if (!cb_.onLoadCcProfile) return;
@@ -742,121 +638,31 @@ private:
         };
         page->addAndMakeVisible(loadProf);
 
-        auto *virusProfBtn = new juce::TextButton("Virus Classic CC Preset");
-        virusProfBtn->setBounds(12, 280, 165, 24);
-        virusProfBtn->setEnabled(static_cast<bool>(cb_.onApplyBuiltinProfile));
-        virusProfBtn->onClick = [this]() {
-            if (cb_.onApplyBuiltinProfile) cb_.onApplyBuiltinProfile("virus_classic");
-            rebuildCcRows();
-        };
-        page->addAndMakeVisible(virusProfBtn);
-
-        auto *gmProfBtn = new juce::TextButton("GM CC Preset");
-        gmProfBtn->setBounds(185, 280, 165, 24);
-        gmProfBtn->setEnabled(static_cast<bool>(cb_.onApplyBuiltinProfile));
-        gmProfBtn->onClick = [this]() {
-            if (cb_.onApplyBuiltinProfile) cb_.onApplyBuiltinProfile("gm_cc");
-            rebuildCcRows();
-        };
-        page->addAndMakeVisible(gmProfBtn);
-
-        // Right column: 8 Macros + 4-target assignment editor
-        const int rx = 374;
-        auto *mHdr = new juce::Label({}, "8 Assignable Macros (4 Targets Each):");
-        mHdr->setBounds(rx, 8, 250, 20);
-        page->addAndMakeVisible(mHdr);
-
-        auto *macroSelBox = new juce::ComboBox();
-        for (int i = 0; i < ExtendedSettings::kNumMacros; ++i)
-            macroSelBox->addItem("Macro " + juce::String(i + 1), i + 1);
-        macroSelBox->setSelectedId(1, juce::dontSendNotification);
-        macroSelBox->setBounds(rx, 30, 110, 22);
-        page->addAndMakeVisible(macroSelBox);
-
-        auto *macroValSlider = new juce::Slider(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
-        macroValSlider->setRange(0.0, 1.0, 0.01);
-        macroValSlider->setValue(settings_.macros[0].value, juce::dontSendNotification);
-        macroValSlider->setBounds(rx + 116, 30, 240, 22);
-        page->addAndMakeVisible(macroValSlider);
-
-        struct TargetRowUi {
-            juce::ComboBox *paramBox = nullptr;
-            juce::Slider *depthSlider = nullptr;
-            juce::ToggleButton *bipBtn = nullptr;
-        };
-        auto targetRows = std::make_shared<std::array<TargetRowUi, MacroSlot::kMaxTargets>>();
-
-        auto loadMacroIntoUi = [this, macroSelBox, macroValSlider, targetRows]() {
-            const int mi = std::clamp(macroSelBox->getSelectedId() - 1, 0, ExtendedSettings::kNumMacros - 1);
-            const auto &m = settings_.macros[static_cast<size_t>(mi)];
-            macroValSlider->setValue(m.value, juce::dontSendNotification);
-            for (int t = 0; t < MacroSlot::kMaxTargets; ++t) {
-                const auto &tgt = m.targets[static_cast<size_t>(t)];
-                int selId = 1; // None
-                for (size_t pi = 0; pi < paramChoices_.size(); ++pi) {
-                    if (paramChoices_[pi].id == tgt.paramId) {
-                        selId = static_cast<int>(pi) + 2;
-                        break;
-                    }
-                }
-                (*targetRows)[static_cast<size_t>(t)].paramBox->setSelectedId(selId, juce::dontSendNotification);
-                (*targetRows)[static_cast<size_t>(t)].depthSlider->setValue(tgt.depth, juce::dontSendNotification);
-                (*targetRows)[static_cast<size_t>(t)].bipBtn->setToggleState(tgt.bipolar, juce::dontSendNotification);
-            }
-        };
-
-        macroValSlider->onValueChange = [this, macroSelBox, macroValSlider]() {
-            const int mi = std::clamp(macroSelBox->getSelectedId() - 1, 0, ExtendedSettings::kNumMacros - 1);
-            settings_.macros[static_cast<size_t>(mi)].value = static_cast<float>(macroValSlider->getValue());
-            emitChange();
-        };
-
-        for (int t = 0; t < MacroSlot::kMaxTargets; ++t) {
-            const int ty = 64 + t * 58;
-            auto *tl = new juce::Label({}, "Target " + juce::String(t + 1) + ":");
-            tl->setBounds(rx, ty, 64, 22);
-            page->addAndMakeVisible(tl);
-
-            auto *pBox = new juce::ComboBox();
-            pBox->addItem("(None)", 1);
-            for (size_t pi = 0; pi < paramChoices_.size(); ++pi)
-                pBox->addItem(paramChoices_[pi].name, static_cast<int>(pi) + 2);
-            pBox->setBounds(rx + 66, ty, 200, 22);
-            pBox->onChange = [this, macroSelBox, pBox, t]() {
-                const int mi = std::clamp(macroSelBox->getSelectedId() - 1, 0, ExtendedSettings::kNumMacros - 1);
-                const int idx = pBox->getSelectedId() - 2;
-                settings_.macros[static_cast<size_t>(mi)].targets[static_cast<size_t>(t)].paramId =
-                    (idx >= 0 && idx < static_cast<int>(paramChoices_.size()))
-                        ? paramChoices_[static_cast<size_t>(idx)].id
-                        : juce::String{};
-                emitChange();
+        if (cb_.onApplyBuiltinProfile) {
+            auto *virusProfBtn = new juce::TextButton("Virus Classic CC Preset");
+            virusProfBtn->setBounds(12, 254, 165, 24);
+            virusProfBtn->onClick = [this]() {
+                if (cb_.onApplyBuiltinProfile) cb_.onApplyBuiltinProfile("virus_classic");
+                rebuildCcRows();
             };
-            page->addAndMakeVisible(pBox);
+            page->addAndMakeVisible(virusProfBtn);
 
-            auto *bip = new juce::ToggleButton("Bip");
-            bip->setBounds(rx + 272, ty, 58, 22);
-            bip->onClick = [this, macroSelBox, bip, t]() {
-                const int mi = std::clamp(macroSelBox->getSelectedId() - 1, 0, ExtendedSettings::kNumMacros - 1);
-                settings_.macros[static_cast<size_t>(mi)].targets[static_cast<size_t>(t)].bipolar = bip->getToggleState();
-                emitChange();
+            auto *gmProfBtn = new juce::TextButton("GM CC Preset");
+            gmProfBtn->setBounds(185, 254, 165, 24);
+            gmProfBtn->onClick = [this]() {
+                if (cb_.onApplyBuiltinProfile) cb_.onApplyBuiltinProfile("gm_cc");
+                rebuildCcRows();
             };
-            page->addAndMakeVisible(bip);
-
-            auto *dep = new juce::Slider(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
-            dep->setRange(-1.0, 1.0, 0.01);
-            dep->setBounds(rx + 66, ty + 26, 260, 22);
-            dep->onValueChange = [this, macroSelBox, dep, t]() {
-                const int mi = std::clamp(macroSelBox->getSelectedId() - 1, 0, ExtendedSettings::kNumMacros - 1);
-                settings_.macros[static_cast<size_t>(mi)].targets[static_cast<size_t>(t)].depth = static_cast<float>(dep->getValue());
-                emitChange();
-            };
-            page->addAndMakeVisible(dep);
-
-            (*targetRows)[static_cast<size_t>(t)] = {pBox, dep, bip};
+            page->addAndMakeVisible(gmProfBtn);
         }
 
-        macroSelBox->onChange = loadMacroIntoUi;
-        loadMacroIntoUi();
+        auto *learnNote = new juce::Label({},
+            "Right-click or Alt-click any front-panel knob or Deep Edit control to assign/learn a MIDI CC "
+            "or toggle Lock Param. Locked parameters remain fixed across preset changes, SysEx imports, "
+            "and randomization while still responding to live MIDI CC.");
+        learnNote->setJustificationType(juce::Justification::topLeft);
+        learnNote->setBounds(374, 30, 340, 100);
+        page->addAndMakeVisible(learnNote);
 
         return page;
     }
@@ -881,13 +687,7 @@ private:
                   [this](bool v) { settings_.scrollWheelEnabled = v; emitChange(); });
         addToggle("Show Control Tooltips", settings_.tooltipsEnabled,
                   [this](bool v) { settings_.tooltipsEnabled = v; emitChange(); });
-        addToggle("Show Docked Bottom Hover Parameter Bar", settings_.hoverBarEnabled,
-                  [this](bool v) { settings_.hoverBarEnabled = v; emitChange(); });
-        addToggle("Show 49-Key On-Screen Keyboard (uncheck for Compact Rack)", settings_.keyboardVisible,
-                  [this](bool v) { settings_.keyboardVisible = v; emitChange(); });
-        addToggle("Show Collapsible 8-Macro Strip", settings_.macroStripVisible,
-                  [this](bool v) { settings_.macroStripVisible = v; emitChange(); });
-        addToggle("Reduced Motion (disable zoom & LCD crawl animations)", settings_.reducedMotion,
+        addToggle("Reduced Motion (disable LFO LED pulse animation)", settings_.reducedMotion,
                   [this](bool v) { settings_.reducedMotion = v; emitChange(); });
 
         auto *thLbl = new juce::Label({}, "UI Theme:");
@@ -913,7 +713,7 @@ private:
         zoomLbl->setBounds(12, y, 120, 22);
         page->addAndMakeVisible(zoomLbl);
         const std::pair<const char *, float> zooms[] = {
-            {"50%", 0.50f}, {"75%", 0.75f}, {"100%", 1.00f}, {"125%", 1.25f}, {"150%", 1.50f}, {"200%", 2.00f}, {"Fit", -1.0f}
+            {"50%", 0.50f}, {"75%", 0.75f}, {"100%", 1.00f}, {"125%", 1.25f}, {"150%", 1.50f}, {"Fit", -1.0f}
         };
         int zx = 136;
         for (const auto &z : zooms) {
@@ -1009,7 +809,6 @@ private:
     ExtendedSettings settings_;
     MidiCcMapping *midiCc_ = nullptr;
     const MtsEspClient *mts_ = nullptr;
-    std::vector<ParamChoiceItem> paramChoices_;
     Callbacks cb_;
     juce::String pluginName_;
     ToolbarTheme theme_;

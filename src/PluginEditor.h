@@ -41,6 +41,7 @@ private:
     void promptLoadRomPair();
     void promptImportSyx();
     void promptExportSyx();
+    void promptExportZip();
     void togglePatchBrowser();
     void toggleSettingsDialog();
 

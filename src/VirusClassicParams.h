@@ -27,6 +27,7 @@ enum class ParamPage : uint8_t {
 };
 
 inline constexpr uint8_t kPageCSecondOutSel = 45u;
+inline constexpr uint8_t kPageCMultiPrgChg = 86u; // 0=Disabled, 1=Enabled
 inline constexpr uint8_t kPageCMode = 0x7Au; // 0=Single, 1=MultiSingle, 2=Multi
 
 struct ParamSpec {
@@ -524,8 +525,9 @@ inline uint8_t computeSingleDumpChecksum(const uint8_t frame267[267]) noexcept {
     return static_cast<uint8_t>(sum & 0x7Fu);
 }
 
-// Build a 267-byte Access Virus Single Dump preserving byte[0] (0x07 for OS 4.90) and all reserved bytes.
-inline std::vector<uint8_t> buildSingleDumpSysex(uint8_t bankByte, uint8_t program, const uint8_t data256[256]) {
+// Build a 267-byte Access Virus SysEx dump frame (0x10=Single, 0x11=Multi) with checksum.
+inline std::vector<uint8_t> buildDumpSysex(uint8_t cmdByte, uint8_t bankByte, uint8_t program,
+                                           const uint8_t data256[256]) {
     if (data256 == nullptr)
         return {};
     std::vector<uint8_t> out(267, 0);
@@ -535,7 +537,7 @@ inline std::vector<uint8_t> buildSingleDumpSysex(uint8_t bankByte, uint8_t progr
     out[3] = 0x33u;
     out[4] = 0x01u;
     out[5] = 0x10u; // Omni device ID
-    out[6] = 0x10u; // Single Dump
+    out[6] = static_cast<uint8_t>(cmdByte & 0x7Fu);
     out[7] = static_cast<uint8_t>(bankByte & 0x7Fu);
     out[8] = static_cast<uint8_t>(program & 0x7Fu);
     for (size_t i = 0u; i < 256u; ++i)
@@ -543,6 +545,16 @@ inline std::vector<uint8_t> buildSingleDumpSysex(uint8_t bankByte, uint8_t progr
     out[265] = computeSingleDumpChecksum(out.data());
     out[266] = 0xF7u;
     return out;
+}
+
+// Build a 267-byte Access Virus Single Dump preserving byte[0] (0x07 for OS 4.90) and all reserved bytes.
+inline std::vector<uint8_t> buildSingleDumpSysex(uint8_t bankByte, uint8_t program, const uint8_t data256[256]) {
+    return buildDumpSysex(0x10u, bankByte, program, data256);
+}
+
+// Build a 267-byte Access Virus Multi Dump (cmd 0x11; bank 0x00=edit, 0x01=Multi RAM bank).
+inline std::vector<uint8_t> buildMultiDumpSysex(uint8_t bankByte, uint8_t program, const uint8_t data256[256]) {
+    return buildDumpSysex(0x11u, bankByte, program, data256);
 }
 
 // Extract one or more 267-byte Access Virus Single dumps (including Virus A/B ver <= 0x07) with checksum validation.

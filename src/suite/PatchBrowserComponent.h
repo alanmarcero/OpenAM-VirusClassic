@@ -243,6 +243,7 @@ public:
     }
 
     bool autoAuditionEnabled() const noexcept { return auditionBtn_.getToggleState(); }
+    juce::String selectedBankId() const { return filter_.bankId; }
 
     void focusSearchBox()
     {

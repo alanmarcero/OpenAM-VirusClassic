@@ -40,6 +40,7 @@ void Sab80c535::reset() {
     rxPacingCycles_ = 0;
     rxReadGuard_ = 0;
     t2PrescaleRem_ = 0;
+    t2PrevPinHigh_ = true;
     rxUnread_ = false;
     rxHead_ = 0;
     rxTail_ = 0;
@@ -205,11 +206,16 @@ void Sab80c535::writeDirect(uint8_t addr, uint8_t val) {
         case 0xB8: IEN1 = val; return;
         case 0xB9: IP1 = val; return;
         case 0xC0: IRCON = val; return;
-        case 0xC8:
+        case 0xC8: {
+            const uint8_t prevT2i = T2CON & 0x03u;
+            const uint8_t nextT2i = val & 0x03u;
             T2CON = val;
-            if ((val & 0x03u) <= 1u)
+            if ((val & 0x80u) == 0u || (nextT2i & 0x01u) == 0u)
                 t2PrescaleRem_ = 0;
+            if (prevT2i != 2u && nextT2i == 2u)
+                t2PrevPinHigh_ = sampleT2Pin();
             return;
+        }
         case 0xCA: CRCL = val; return;
         case 0xCB: CRCH = val; return;
         case 0xCC: TL2 = val; return;
@@ -283,6 +289,28 @@ void Sab80c535::opSubb(uint8_t val) {
     updateParity();
 }
 
+bool Sab80c535::sampleT2Pin() const {
+    const uint8_t pin = p1Read_ ? static_cast<uint8_t>(P1 & p1Read_()) : P1;
+    return (pin & 0x80u) != 0u;
+}
+
+uint32_t Sab80c535::clockTimer2Ticks(uint8_t t2i, int cycles) {
+    if (t2i == 2u) {
+        const bool pinHigh = sampleT2Pin();
+        const bool falling = t2PrevPinHigh_ && !pinHigh;
+        t2PrevPinHigh_ = pinHigh;
+        return falling ? 1u : 0u;
+    }
+    if (t2i == 3u && !sampleT2Pin())
+        return 0u;
+    const uint32_t raw = static_cast<uint32_t>(cycles);
+    if ((T2CON & 0x80u) == 0u)
+        return raw;
+    const uint32_t totalHalf = uint32_t(t2PrescaleRem_) + raw;
+    t2PrescaleRem_ = static_cast<uint8_t>(totalHalf & 1u);
+    return totalHalf >> 1;
+}
+
 void Sab80c535::advancePeripherals(int cycles) {
     // Timer 0 (TR0 = TCON.4)
     if (TCON & 0x10u) {
@@ -343,15 +371,11 @@ void Sab80c535::advancePeripherals(int cycles) {
         }
     }
 
-    // SAB 80C535 Timer 2 (T2CON.0 = T2I0: 01 = fosc/12 = 1 MHz, 10 = fosc/24 = 0.5 MHz)
+    // SAB 80C535 Timer 2: T2PS (T2CON.7) selects fosc/12 (0) or fosc/24 (1);
+    // T2I (T2CON.1:0): 0=stopped, 1=timer, 2=counter (P1.7/T2 1->0), 3=gated timer (P1.7/T2 HIGH).
     const uint8_t t2i = T2CON & 0x03u;
-    if (t2i != 0) {
-        uint32_t stepT2 = static_cast<uint32_t>(cycles);
-        if (t2i != 1) {
-            const uint32_t totalHalf = uint32_t(t2PrescaleRem_) + stepT2;
-            stepT2 = totalHalf >> 1;
-            t2PrescaleRem_ = static_cast<uint8_t>(totalHalf & 1u);
-        }
+    if (t2i != 0u) {
+        const uint32_t stepT2 = clockTimer2Ticks(t2i, cycles);
         if (stepT2 > 0u) {
             uint32_t t2 = (uint32_t(TH2) << 8) | TL2;
             t2 += stepT2;
