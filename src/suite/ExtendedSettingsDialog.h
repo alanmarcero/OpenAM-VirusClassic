@@ -509,8 +509,9 @@ private:
                 if (!fn) return;
                 fileChooser_ = std::make_unique<juce::FileChooser>("Select Tuning File",
                     juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), ext);
+                const juce::Component::SafePointer<ExtendedSettingsDialog> safe(this);
                 fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                    [safe = juce::Component::SafePointer<ExtendedSettingsDialog>(this), fn](const juce::FileChooser &fc) {
+                    [safe, fn](const juce::FileChooser &fc) {
                         if (safe == nullptr) return;
                         const auto f = fc.getResult();
                         if (f.existsAsFile())
@@ -633,8 +634,9 @@ private:
             if (!cb_.onSaveCcProfile) return;
             fileChooser_ = std::make_unique<juce::FileChooser>("Save CC Controller Profile",
                 juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.oamcc");
+            const juce::Component::SafePointer<ExtendedSettingsDialog> safe(this);
             fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [safe = juce::Component::SafePointer<ExtendedSettingsDialog>(this)](const juce::FileChooser &fc) {
+                [safe](const juce::FileChooser &fc) {
                     if (safe == nullptr) return;
                     const auto f = fc.getResult();
                     if (f != juce::File() && safe->cb_.onSaveCcProfile)
@@ -649,8 +651,9 @@ private:
             if (!cb_.onLoadCcProfile) return;
             fileChooser_ = std::make_unique<juce::FileChooser>("Load CC Controller Profile",
                 juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.oamcc");
+            const juce::Component::SafePointer<ExtendedSettingsDialog> safe(this);
             fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [safe = juce::Component::SafePointer<ExtendedSettingsDialog>(this)](const juce::FileChooser &fc) {
+                [safe](const juce::FileChooser &fc) {
                     if (safe == nullptr) return;
                     const auto f = fc.getResult();
                     if (f.existsAsFile() && safe->cb_.onLoadCcProfile) {
