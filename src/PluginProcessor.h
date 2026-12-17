@@ -122,6 +122,7 @@ public:
 
     bool importSysexFile(const juce::File& file, juce::String* statusOut = nullptr);
     bool exportCurrentSingleSysex(const juce::File& file) const;
+    bool exportPatchPackZip(const juce::File& destZip);
     bool exportSingleDumpBytes(std::array<uint8_t, 256>& out256) const;
     bool applySingleDumpBytes(const uint8_t in256[256], bool preserveLocked = true);
 
@@ -165,6 +166,7 @@ public:
     void forceSyncTelemetryNow();
     bool hasPendingLockReassertForTest() const noexcept;
     void captureCurrentEditBufferForTest(uint8_t out256[256]) const;
+    uint8_t readSysRamByteForTest(size_t offset) const noexcept;
 
     int savedEditorWidth() const noexcept { return savedEditorW_.load(std::memory_order_relaxed); }
     int savedEditorHeight() const noexcept { return savedEditorH_.load(std::memory_order_relaxed); }
@@ -229,6 +231,11 @@ private:
     void wireMidiOutCallback(virusclassic::VirusClassicBoard& target);
     bool enqueueCmd(const UiCmd& cmd) noexcept;
     bool enqueueSysex267(const uint8_t frame[267], bool ensureSingleMode) noexcept;
+    bool sendPageCSysexLocked(uint8_t param, uint8_t value) noexcept;
+    int msToSamplesLocked(int ms) const noexcept;
+    void resetMultiPcStateLocked() noexcept;
+    void startUiMultiProgramChangeLocked(int prog) noexcept;
+    void advanceMultiPcLocked(int numSamples) noexcept;
     void sendSingleModeIfMultiLocked() noexcept;
     void sendBankAndProgramToBoardLocked(int bank, int prog, bool reassertLocks) noexcept;
     void drainCmdRingOnAudioThread() noexcept;
@@ -332,9 +339,15 @@ private:
     float smoothedHostCpuPct_ = 0.0f;
     float smoothedPeaks_[6]{};
     std::atomic<float> outPeakNow_[6]{};
+    enum class MultiPcState : uint8_t { Idle, WaitMode, WaitEnable, WaitPc, WaitRestore };
+
     bool paramsInitialized_ = false;
     bool pendingReassertLocks_ = false;
     bool boardInMultiMode_ = false;
+    MultiPcState multiPcState_ = MultiPcState::Idle;
+    int multiPcSamplesLeft_ = 0;
+    int multiPcTargetProg_ = -1;
+    bool multiPcRestoreAfter_ = false;
     bool lastTurboMidi_ = true;
 
     suite::MidiOutFramer<8192> midiOutFramer_;

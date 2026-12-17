@@ -289,6 +289,187 @@ void testSiliconPrimitives() {
                   checkLc(0x06C410u, 0x003u, 0x010007u, false) == 0x010007u &&
                   checkLc(0x06C410u, 0x003u, 0x010007u, true) == 0x000007u,
               "DSP56362 REP/DO/DOR use 24-bit LC in native mode and 16-bit LC in SR.SC mode");
+
+        // Regression: DSP56362 CMPU sets SR_N from bit 47 of (uD48 - uS48), preserves S/L/E/U, masks ggg != 0 to 24 bits.
+        {
+            using Dsp = virusclassic::Dsp56362Virus;
+            constexpr uint32_t kKeep = Dsp::SR_S | Dsp::SR_L | Dsp::SR_E | Dsp::SR_U;
+            d.reset();
+            d.hdi08.booting = false;
+            d.writeP(0x150u, 0x0C1FF0u); // CMPU B, A
+            d.writeP(0x151u, 0x0C1FF8u); // CMPU X0, A
+            d.writeP(0x152u, 0x000000u);
+
+            d.a = 0x0000900000000000LL;
+            d.b = 0;
+            d.sr = 0x0300u | kKeep | Dsp::SR_V | Dsp::SR_C | Dsp::SR_Z;
+            d.pc = 0x150u;
+            d.step();
+            const bool cmpGtBit47 = (d.sr == (0x0300u | kKeep | Dsp::SR_N));
+
+            d.a = 0x0000100000000000LL;
+            d.b = 0x0000A00000000000LL;
+            d.sr = 0x0300u | kKeep | Dsp::SR_V | Dsp::SR_N | Dsp::SR_Z;
+            d.pc = 0x150u;
+            d.runInstructions(1);
+            const bool cmpLtNoBit47 = (d.sr == (0x0300u | kKeep | Dsp::SR_C));
+
+            d.a = 0x0000100000000000LL;
+            d.b = 0x0000200000000000LL;
+            d.sr = 0x0300u | kKeep | Dsp::SR_V | Dsp::SR_Z;
+            d.pc = 0x150u;
+            d.step();
+            const bool cmpLtBit47 = (d.sr == (0x0300u | kKeep | Dsp::SR_C | Dsp::SR_N));
+
+            d.a = 0x007F123456789ABCLL;
+            d.b = 0x0000123456789ABCLL;
+            d.sr = 0x0300u | kKeep | Dsp::SR_V | Dsp::SR_C | Dsp::SR_N;
+            d.pc = 0x150u;
+            d.step();
+            const bool cmpEqIgnoreExt = (d.sr == (0x0300u | kKeep | Dsp::SR_Z));
+
+            d.x0 = 0xFF800000u;
+            d.a = 0x0000800000000000LL;
+            d.sr = 0x0300u | kKeep | Dsp::SR_V | Dsp::SR_C | Dsp::SR_N;
+            d.pc = 0x151u;
+            d.step();
+            const bool cmpMask24 = (d.sr == (0x0300u | kKeep | Dsp::SR_Z));
+
+            check(cmpGtBit47 && cmpLtNoBit47 && cmpLtBit47 && cmpEqIgnoreExt && cmpMask24,
+                  "DSP56362 CMPU computes SR_N from bit 47 of 48-bit diff, keeps S/L/E/U, masks 24-bit source");
+        }
+
+        // Regression: DSP56362 BCLR/BSET/BCHG/BTST targeting SR copies prior bit n to SR_C before modifying bit n.
+        {
+            d.reset();
+            d.hdi08.booting = false;
+            d.writeP(0x161u, 0x000000u);
+            auto runSrBit = [&](uint32_t op, uint32_t initSr, bool viaRun) {
+                d.writeP(0x160u, op);
+                d.sr = initSr;
+                d.pc = 0x160u;
+                if (viaRun)
+                    d.runInstructions(1);
+                if (!viaRun)
+                    d.step();
+                return d.sr;
+            };
+            const bool srBitOk =
+                runSrBit(0x0AF944u, 0x0310u, false) == 0x0301u && // BCLR #4, SR (1 -> 0, C=1)
+                runSrBit(0x0AF944u, 0x0301u, true)  == 0x0300u && // BCLR #4, SR (0 -> 0, C=0)
+                runSrBit(0x0AF964u, 0x0301u, false) == 0x0310u && // BSET #4, SR (0 -> 1, C=0)
+                runSrBit(0x0AF964u, 0x0310u, true)  == 0x0311u && // BSET #4, SR (1 -> 1, C=1)
+                runSrBit(0x0BF944u, 0x0310u, false) == 0x0301u && // BCHG #4, SR (1 -> 0, C=1)
+                runSrBit(0x0AF940u, 0x0301u, false) == 0x0300u && // BCLR #0, SR -> C=0
+                runSrBit(0x0AF960u, 0x0300u, true)  == 0x0301u && // BSET #0, SR -> C=1
+                runSrBit(0x0BF940u, 0x0301u, false) == 0x0300u && // BCHG #0, SR -> C=0
+                runSrBit(0x0BF940u, 0x0300u, true)  == 0x0301u && // BCHG #0, SR -> C=1
+                runSrBit(0x0BF964u, 0x0310u, false) == 0x0311u;   // BTST #4, SR -> C=1, bit 4 kept
+            check(srBitOk, "DSP56362 BCLR/BSET/BCHG/BTST #n, SR preserves D[n]->C and modifies bit n");
+        }
+
+        // Regression: DSP56362 AGU modifier Table 4-2 (linear, reverse-carry, modulo, multi-wrap, reserved -> linear).
+        {
+            d.reset();
+            d.hdi08.booting = false;
+            d.writeP(0x170u, 0x204800u); // MOVE (R0)+N0
+            d.writeP(0x171u, 0x000000u);
+            auto checkMod = [&](uint32_t mVal, uint32_t rStart, uint32_t nDelta, uint32_t expected) {
+                d.m[0] = mVal; d.r[0] = rStart; d.n[0] = nDelta; d.pc = 0x170u; d.step();
+                const bool stepOk = (d.r[0] == expected);
+                d.m[0] = mVal; d.r[0] = rStart; d.n[0] = nDelta; d.pc = 0x170u; d.runInstructions(1);
+                return stepOk && (d.r[0] == expected);
+            };
+            const bool modOk =
+                checkMod(0x12FFFFu, 0x000010u, 5u,       0x000015u) && // $XXFFFF linear
+                checkMod(0x000000u, 0x058000u, 0x008000u, 0x054000u) && // $XX0000 16-bit reverse-carry
+                checkMod(0x000004u, 0x000003u, 3u,       0x000001u) && // $XX0001..$XX7FFF modulo 5
+                checkMod(0x008007u, 0x000015u, 12u,      0x000011u) && // $XX8001..$XXBFFF multi-wrap (k=3)
+                checkMod(0x00BFFFu, 0x007FFEu, 4u,       0x004002u) && // multi-wrap boundary (k=14)
+                checkMod(0x008000u, 0x000010u, 5u,       0x000015u) && // reserved 0x8000 -> linear
+                checkMod(0x008002u, 0x000012u, 3u,       0x000015u) && // reserved non-(2^k-1) -> linear
+                checkMod(0x00C000u, 0x004000u, 5u,       0x004005u) && // reserved 0xC000 -> linear
+                checkMod(0x00FFFEu, 0x007FFEu, 5u,       0x008003u) && // reserved 0xFFFE -> linear
+                checkMod(0x008000u, 0xFFFFFEu, 5u,       0x000003u);   // reserved linear wraps at 24 bits
+            check(modOk, "DSP56362 updateAddrReg matches Table 4-2 and treats reserved M as linear");
+        }
+
+        // Regression: SAB 80C535 Timer 2 T2PS (fosc/12 vs fosc/24) and T2I (0=stop, 1=timer, 2=counter, 3=gated).
+        {
+            virusclassic::Sab80c535 t2;
+            std::array<uint8_t, 64> code{};
+            bool pinHigh = true;
+            t2.setCodeBus([&](uint16_t a) -> uint8_t { return (a < code.size()) ? code[a] : 0x00u; });
+            t2.setPort1Callbacks([&]() -> uint8_t { return pinHigh ? 0xFFu : 0x7Fu; }, nullptr);
+            auto t2Val = [&]() -> uint16_t { return static_cast<uint16_t>((uint16_t(t2.TH2) << 8) | t2.TL2); };
+            auto stepNops = [&](int count) {
+                for (int i = 0; i < count; ++i) t2.step();
+            };
+            auto execMovT2Con = [&](uint8_t val) {
+                code.fill(0x00u);
+                code[0] = 0x75u; code[1] = 0xC8u; code[2] = val; // MOV T2CON, #val (2 cycles)
+                t2.PC = 0u;
+                t2.step();
+            };
+
+            // Stopped (T2I=0) with T2PS=0 and T2PS=1
+            t2.T2CON = 0x00u; stepNops(4);
+            t2.T2CON = 0x80u; stepNops(4);
+            const bool stopOk = (t2Val() == 0u);
+
+            // Timer mode (T2I=1), T2PS=0 (fosc/12)
+            t2.reset(); t2.T2CON = 0x01u; stepNops(5);
+            const bool tmr12Ok = (t2Val() == 5u);
+
+            // Timer mode (T2I=1), T2PS=1 (fosc/24) with odd-cycle remainder carry & auto-reload
+            t2.reset(); code.fill(0x00u); t2.T2CON = 0x81u;
+            stepNops(1); const bool p1 = (t2Val() == 0u);
+            stepNops(1); const bool p2 = (t2Val() == 1u);
+            stepNops(1); const bool p3 = (t2Val() == 1u);
+            stepNops(2); const bool p5 = (t2Val() == 2u);
+            code[t2.PC] = 0x80u; code[t2.PC + 1u] = 0x00u; // SJMP $+2 (2 cycles)
+            t2.step(); const bool p7 = (t2Val() == 3u);
+            code.fill(0x00u);
+            stepNops(1); const bool p8 = (t2Val() == 4u);
+            t2.T2CON = 0x91u; t2.CRCH = 0xFFu; t2.CRCL = 0xFEu; t2.TH2 = 0xFFu; t2.TL2 = 0xFFu; t2.IRCON = 0u;
+            stepNops(1); const bool preOvf = (t2Val() == 0xFFFFu && (t2.IRCON & 0x40u) == 0u);
+            stepNops(1); const bool postOvf = (t2Val() == 0xFFFEu && (t2.IRCON & 0x40u) != 0u);
+            const bool tmr24Ok = p1 && p2 && p3 && p5 && p7 && p8 && preOvf && postOvf;
+
+            // Event counter mode (T2I=2): P1.7/T2 1->0 falling edge, unaffected by T2PS, no spurious enable edge
+            t2.reset(); pinHigh = true; execMovT2Con(0x02u);
+            stepNops(1); const bool c0 = (t2Val() == 0u);
+            pinHigh = false; stepNops(1); const bool c1 = (t2Val() == 1u);
+            stepNops(1); const bool c1Hold = (t2Val() == 1u);
+            pinHigh = true; stepNops(1); const bool c1Rise = (t2Val() == 1u);
+            pinHigh = false; stepNops(1); const bool c2 = (t2Val() == 2u);
+            t2.T2CON = 0x82u;
+            pinHigh = true; stepNops(1); pinHigh = false; stepNops(1); const bool c3Ps = (t2Val() == 3u);
+            execMovT2Con(0x00u); pinHigh = false; execMovT2Con(0x02u); stepNops(1);
+            const bool c3NoSpurious = (t2Val() == 3u);
+            const bool cntOk = c0 && c1 && c1Hold && c1Rise && c2 && c3Ps && c3NoSpurious;
+
+            // Gated timer mode (T2I=3): counts only while P1.7/T2 is HIGH, preserving fosc/24 remainder across pause
+            t2.reset(); code.fill(0x00u); pinHigh = true; t2.T2CON = 0x03u;
+            stepNops(3); const bool g3 = (t2Val() == 3u);
+            pinHigh = false; stepNops(4); const bool g3Low = (t2Val() == 3u);
+            pinHigh = true; stepNops(2); const bool g5 = (t2Val() == 5u);
+            t2.reset(); pinHigh = true; t2.T2CON = 0x83u;
+            stepNops(1); pinHigh = false; stepNops(3); const bool g24Hold = (t2Val() == 0u);
+            pinHigh = true; stepNops(1); const bool g24Carry = (t2Val() == 1u);
+            const bool gateOk = g3 && g3Low && g5 && g24Hold && g24Carry;
+
+            // reset() clears t2PrescaleRem_ and restores t2PrevPinHigh_ = true
+            t2.reset(); pinHigh = false; t2.T2CON = 0x02u; stepNops(1);
+            t2.T2CON = 0x81u; stepNops(1);
+            t2.reset(); t2.T2CON = 0x81u; stepNops(1);
+            const bool rstRemOk = (t2Val() == 0u);
+            t2.reset(); pinHigh = false; t2.T2CON = 0x02u; stepNops(1);
+            const bool rstPinOk = (t2Val() == 1u);
+
+            check(stopOk && tmr12Ok && tmr24Ok && cntOk && gateOk && rstRemOk && rstPinOk,
+                  "SAB 80C535 Timer 2 honors T2PS prescaler, T2I modes 0..3, and reset()");
+        }
     }
 }
 

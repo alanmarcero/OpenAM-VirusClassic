@@ -125,6 +125,7 @@ private:
     int rxPacingCycles_ = 0;
     int rxReadGuard_ = 0;
     uint8_t t2PrescaleRem_ = 0;
+    bool t2PrevPinHigh_ = true;
     bool rxUnread_ = false;
     bool turboMidi_ = false;
 
@@ -157,6 +158,8 @@ private:
     void opAdd(uint8_t val, bool withCarry);
     void opSubb(uint8_t val);
     void startAdcConversion();
+    bool sampleT2Pin() const;
+    uint32_t clockTimer2Ticks(uint8_t t2i, int cycles);
     void advancePeripherals(int cycles);
     bool checkInterrupts(int& cyclesOut);
 };
