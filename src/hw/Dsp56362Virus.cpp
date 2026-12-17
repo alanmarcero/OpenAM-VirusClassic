@@ -589,7 +589,7 @@ bool Dsp56362Virus::serviceInterrupts() {
 // -----------------------------------------------------------------------------
 // Peripheral Register Map ($FFFF80..$FFFFFF)
 // -----------------------------------------------------------------------------
-uint32_t Dsp56362Virus::readPeriph(uint32_t addr) {
+VC_COLD_ABI uint32_t Dsp56362Virus::readPeriph(uint32_t addr) {
     // Triple Timer ($FFFF82..$FFFF8F)
     if (addr == 0xFFFF82u) return tpcr;
     if (addr == 0xFFFF83u) return tplr;
@@ -672,7 +672,7 @@ uint32_t Dsp56362Virus::readPeriph(uint32_t addr) {
     return 0;
 }
 
-void Dsp56362Virus::writePeriph(uint32_t addr, uint32_t val) {
+VC_COLD_ABI void Dsp56362Virus::writePeriph(uint32_t addr, uint32_t val) {
     val &= kMask24;
 
     // Triple Timer ($FFFF82..$FFFF8F)
@@ -767,7 +767,7 @@ uint32_t Dsp56362Virus::readAccLimited(int64_t acc) {
     return static_cast<uint32_t>((acc >> 24) & kMask24);
 }
 
-uint32_t Dsp56362Virus::readReg(uint8_t idx) {
+VC_COLD_ABI uint32_t Dsp56362Virus::readReg(uint8_t idx) {
     switch (idx & 0x3Fu) {
         case REG_X0: return x0;
         case REG_X1: return x1;
@@ -809,7 +809,7 @@ uint32_t Dsp56362Virus::readReg(uint8_t idx) {
     }
 }
 
-void Dsp56362Virus::writeReg(uint8_t idx, uint32_t val) {
+VC_COLD_ABI void Dsp56362Virus::writeReg(uint8_t idx, uint32_t val) {
     val &= kMask24;
     switch (idx & 0x3Fu) {
         case REG_X0: x0 = val; return;
@@ -967,18 +967,6 @@ uint32_t Dsp56362Virus::calcEa(uint8_t eaMode, bool& isImm, uint32_t& extWord, b
     }
 }
 
-void Dsp56362Virus::pushStack(uint32_t hi, uint32_t lo) {
-    stackH[sp & 15] = hi & kMask24;
-    stackL[sp & 15] = lo & kMask24;
-    sp = static_cast<uint8_t>((sp + 1) & 15);
-}
-
-void Dsp56362Virus::popStack(uint32_t& hi, uint32_t& lo) {
-    sp = static_cast<uint8_t>((sp - 1) & 15);
-    hi = stackH[sp & 15];
-    lo = stackL[sp & 15];
-}
-
 void Dsp56362Virus::checkLoopEnd() {
     if ((sr & SR_LF) == 0)
         return;
@@ -1003,8 +991,8 @@ void Dsp56362Virus::checkLoopEnd() {
 // -----------------------------------------------------------------------------
 // Parallel ALU Execution
 // -----------------------------------------------------------------------------
-void Dsp56362Virus::execParallelAlu(uint8_t aluByte, int64_t& aOut, int64_t& bOut,
-                               bool& writeA, bool& writeB, bool updateCcr) {
+VC_COLD_ABI void Dsp56362Virus::execParallelAlu(uint8_t aluByte, int64_t& aOut, int64_t& bOut,
+                                                bool& writeA, bool& writeB, bool updateCcr) {
     writeA = false;
     writeB = false;
     aOut = a;
@@ -1196,7 +1184,7 @@ void Dsp56362Virus::execParallelAlu(uint8_t aluByte, int64_t& aOut, int64_t& bOu
 // -----------------------------------------------------------------------------
 // Parallel Move + ALU
 // -----------------------------------------------------------------------------
-void Dsp56362Virus::execParallel(uint32_t op, uint8_t moveType) {
+VC_COLD_ABI void Dsp56362Virus::execParallel(uint32_t op, uint8_t moveType) {
     const uint8_t aluByte = static_cast<uint8_t>(op & 0xFFu);
 
     if (moveType == 2 && (((op >> 8) & 0xFFE0u) == 0x2020u)) {
@@ -1388,7 +1376,7 @@ void Dsp56362Virus::execParallel(uint32_t op, uint8_t moveType) {
 // -----------------------------------------------------------------------------
 // Non-Parallel Instructions (Complete DSP56303 ISA including all 7 Virus A opcodes)
 // -----------------------------------------------------------------------------
-void Dsp56362Virus::execNonParallel(uint32_t op) {
+VC_COLD_ABI void Dsp56362Virus::execNonParallel(uint32_t op) {
     if (op == 0x000000u || op == 0x000001u || op == 0x000002u || op == 0x000003u ||
         op == 0x000200u || (op & 0xFFFFF0u) == 0x000300u) return; // NOP / PFREE / PFLUSHUN / PFLUSH / DEBUG / DEBUGcc
     if (op == 0x000084u) { resetPeripherals(); return; } // RESET
@@ -2492,7 +2480,7 @@ void Dsp56362Virus::execNonParallel(uint32_t op) {
 // -----------------------------------------------------------------------------
 // Pre-Decoded Cache & Fast Execution
 // -----------------------------------------------------------------------------
-void Dsp56362Virus::decodeWord(uint32_t op, DecodedOp& dec) const {
+VC_COLD_ABI void Dsp56362Virus::decodeWord(uint32_t op, DecodedOp& dec) const {
     dec = DecodedOp{};
     dec.raw = op;
 
@@ -2678,7 +2666,7 @@ void Dsp56362Virus::decodeWord(uint32_t op, DecodedOp& dec) const {
     dec.kind = DecKind::NonParFallback;
 }
 
-const Dsp56362Virus::DecodedOp& Dsp56362Virus::getDecoded(uint32_t addr) {
+VC_COLD_ABI const Dsp56362Virus::DecodedOp& Dsp56362Virus::getDecoded(uint32_t addr) {
     addr &= kMask24;
     if (addr < kIntPSize) {
         DecodedOp& slot = pCacheInt[addr];
@@ -2814,7 +2802,7 @@ void Dsp56362Virus::execAluFast(const DecodedOp& dec, int64_t& aOut, int64_t& bO
     }
 }
 
-void Dsp56362Virus::execDecoded(const DecodedOp& dec) {
+VC_COLD_ABI void Dsp56362Virus::execDecoded(const DecodedOp& dec) {
     auto resolvePm4Addr = [&](uint8_t flags, uint8_t eaOrAa, bool& isImm) -> uint32_t {
         isImm = false;
         if ((flags & 1u) == 0)
@@ -3291,7 +3279,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
         }
         if ((addr - kExtBase) < kExtSize)
             return extP[addr - kExtBase];
-        if (addr >= 0xFFFF80u) {
+        if (V56_UNLIKELY(addr >= 0xFFFF80u)) {
             syncOut();
             const uint32_t v = readPeriph(addr);
             syncIn();
@@ -3317,7 +3305,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
             }
             return;
         }
-        if (addr >= 0xFFFF80u) { syncOut(); writePeriph(addr, val); syncIn(); stopPc = rPc; }
+        if (V56_UNLIKELY(addr >= 0xFFFF80u)) { syncOut(); writePeriph(addr, val); syncIn(); stopPc = rPc; }
     };
     auto rdY = [&](uint32_t addr) V56_INL -> uint32_t {
         addr &= kMask24;
@@ -3328,7 +3316,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
         }
         if ((addr - kExtBase) < kExtSize)
             return extP[addr - kExtBase];
-        if (addr >= 0xFFFF80u) {
+        if (V56_UNLIKELY(addr >= 0xFFFF80u)) {
             syncOut();
             const uint32_t v = readPeriph(addr);
             syncIn();
@@ -3354,7 +3342,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
             }
             return;
         }
-        if (addr >= 0xFFFF80u) { syncOut(); writePeriph(addr, val); syncIn(); stopPc = rPc; }
+        if (V56_UNLIKELY(addr >= 0xFFFF80u)) { syncOut(); writePeriph(addr, val); syncIn(); stopPc = rPc; }
     };
     auto eaFast = [&](uint8_t eaMode) V56_INL -> uint32_t {
         const uint8_t mode = (eaMode >> 3) & 7u;
@@ -3512,11 +3500,15 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
                     if (dIdx == 0) { aOut = res56; wA = true; }
                     if (dIdx != 0) { bOut = res56; wB = true; }
                 }
-                ccrFast(res56);
-                const bool carry = isSub ? (static_cast<uint64_t>(dst & 0x00FFFFFFFFFFFFFFLL) < static_cast<uint64_t>(src & 0x00FFFFFFFFFFFFFFLL))
-                                         : ((((static_cast<uint64_t>(dst & 0x00FFFFFFFFFFFFFFLL) + static_cast<uint64_t>(src & 0x00FFFFFFFFFFFFFFLL)) >> 56) & 1ULL) != 0);
-                rSr = carry ? (rSr | SR_C) : (rSr & ~SR_C);
-                if (res != res56) rSr |= (SR_V | SR_L);
+                if (opDec.needCcr != 0 || rPc == laPlus1) {
+                    ccrFast(res56);
+                    const bool carry = isSub ? (static_cast<uint64_t>(dst & 0x00FFFFFFFFFFFFFFLL) < static_cast<uint64_t>(src & 0x00FFFFFFFFFFFFFFLL))
+                                             : ((((static_cast<uint64_t>(dst & 0x00FFFFFFFFFFFFFFLL) + static_cast<uint64_t>(src & 0x00FFFFFFFFFFFFFFLL)) >> 56) & 1ULL) != 0);
+                    rSr = carry ? (rSr | SR_C) : (rSr & ~SR_C);
+                    if (res != res56) rSr |= (SR_V | SR_L);
+                    return;
+                }
+                if (V56_UNLIKELY(res != res56)) rSr |= SR_L;
                 return;
             }
             case AluKind::TfrAcc: {
@@ -3537,7 +3529,8 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
                 const int dIdx = opDec.aluMeta & 1;
                 if (dIdx == 0) { aOut = 0; wA = true; }
                 if (dIdx != 0) { bOut = 0; wB = true; }
-                rSr = (rSr & ~(SR_N | SR_E | SR_V)) | SR_Z | SR_U;
+                if (opDec.needCcr != 0 || rPc == laPlus1)
+                    rSr = (rSr & ~(SR_N | SR_E | SR_V)) | SR_Z | SR_U;
                 return;
             }
             case AluKind::Shift1: {
@@ -3547,15 +3540,20 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
                 const int64_t res56 = isLeft ? signExt56(dst << 1) : (dst >> 1);
                 if (dIdx == 0) { aOut = res56; wA = true; }
                 if (dIdx != 0) { bOut = res56; wB = true; }
-                ccrFast(res56);
-                const bool carry = isLeft ? (((dst >> 55) & 1LL) != 0) : ((dst & 1LL) != 0);
-                rSr = carry ? (rSr | SR_C) : (rSr & ~SR_C);
-                if (isLeft && (((dst >> 55) ^ (dst >> 54)) & 1LL)) rSr |= (SR_V | SR_L);
+                if (opDec.needCcr != 0 || rPc == laPlus1) {
+                    ccrFast(res56);
+                    const bool carry = isLeft ? (((dst >> 55) & 1LL) != 0) : ((dst & 1LL) != 0);
+                    rSr = carry ? (rSr | SR_C) : (rSr & ~SR_C);
+                    if (isLeft && (((dst >> 55) ^ (dst >> 54)) & 1LL)) rSr |= (SR_V | SR_L);
+                    return;
+                }
+                if (isLeft && (((dst >> 55) ^ (dst >> 54)) & 1LL)) rSr |= SR_L;
                 return;
             }
             case AluKind::Tst: {
                 const int64_t dst = (opDec.aluMeta & 1) ? rB : rA;
-                ccrFast(dst);
+                if (opDec.needCcr != 0 || rPc == laPlus1)
+                    ccrFast(dst);
                 return;
             }
             case AluKind::Rnd: {
@@ -3564,8 +3562,12 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
                 const int64_t res56 = signExt56(res);
                 if (dIdx == 0) { aOut = res56; wA = true; }
                 if (dIdx != 0) { bOut = res56; wB = true; }
-                ccrFast(res56);
-                if (res != res56) rSr |= (SR_V | SR_L);
+                if (opDec.needCcr != 0 || rPc == laPlus1) {
+                    ccrFast(res56);
+                    if (res != res56) rSr |= (SR_V | SR_L);
+                    return;
+                }
+                if (V56_UNLIKELY(res != res56)) rSr |= SR_L;
                 return;
             }
             default: {
@@ -3732,10 +3734,17 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
             }
             if (slot) {
                 slot->needCcr = 1;
-                const bool isSingleWord = (slot->kind == DecKind::FastAluMpy ||
+                const bool isPm4NoExt = ((slot->kind == DecKind::FastPm4Mpy ||
+                                          slot->kind == DecKind::ParPm4Single) &&
+                                         (!(slot->c & 1u) || (slot->b & 0x38u) != 0x30u));
+                const bool isSingleWord = (isPm4NoExt ||
+                                           slot->kind == DecKind::FastAluMpy ||
                                            slot->kind == DecKind::FastPm8Mpy ||
                                            slot->kind == DecKind::ParNone ||
-                                           slot->kind == DecKind::ParPm8Dual);
+                                           slot->kind == DecKind::ParPm8Dual ||
+                                           slot->kind == DecKind::ParPm2Reg ||
+                                           slot->kind == DecKind::ParPm2Imm ||
+                                           slot->kind == DecKind::ParPm2Ea);
                 if (isSingleWord) {
                     const uint32_t nxtPc = (opPc + 1u) & kMask24;
                     const uint32_t nxtW = (nxtPc < kIntPSize) ? pP[nxtPc]
@@ -3751,8 +3760,15 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
                                                 tmp.aluKind == AluKind::Tst ||
                                                 tmp.aluKind == AluKind::Rnd;
                         if (tmp.kind != DecKind::ParIfcc) {
-                            if (slot->aluKind == AluKind::Mpy && killsNzeuv) slot->needCcr = 0;
-                            if (slot->aluKind == AluKind::AddSubAcc && killsC) slot->needCcr = 0;
+                            const bool writesNzeuv = (slot->aluKind == AluKind::Mpy ||
+                                                      slot->aluKind == AluKind::Clr ||
+                                                      slot->aluKind == AluKind::Tst ||
+                                                      slot->aluKind == AluKind::Rnd);
+                            const bool writesC = (slot->aluKind == AluKind::AddSubAcc ||
+                                                  slot->aluKind == AluKind::AddSubXy ||
+                                                  slot->aluKind == AluKind::Shift1);
+                            if ((writesNzeuv && killsNzeuv) || (writesC && killsC))
+                                slot->needCcr = 0;
                         }
                     }
                 }
@@ -4044,8 +4060,41 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
             V56_END_OP();
         }
         L_ParLMove: {
-            syncOut(); execDecoded(*dec); syncIn();
-            V56_BRANCH_END();
+            int64_t aOut = rA, bOut = rB;
+            bool wA = false, wB = false;
+            aluInline(*dec, aOut, bOut, wA, wB);
+            bool isImm = false;
+            const uint32_t addr = pm4Addr(dec->c & 1u, dec->b, isImm);
+            bool mA = false, mB = false;
+            if (dec->c & 2u) {
+                const uint32_t vx = rdX(addr), vy = rdY(addr);
+                switch (dec->a) {
+                    case 0: rA = signExt56((rA & 0xFF000000000000LL) | (int64_t(vx) << 24) | int64_t(vy)); mA = true; break;
+                    case 1: rB = signExt56((rB & 0xFF000000000000LL) | (int64_t(vx) << 24) | int64_t(vy)); mB = true; break;
+                    case 2: xyP[1] = vx; xyP[0] = vy; break;
+                    case 3: xyP[3] = vx; xyP[2] = vy; break;
+                    case 4: rA = signExt56((int64_t(signExt24(vx)) << 24) | int64_t(vy)); mA = true; break;
+                    case 5: rB = signExt56((int64_t(signExt24(vx)) << 24) | int64_t(vy)); mB = true; break;
+                    case 6: rA = int64_t(signExt24(vx)) << 24; rB = int64_t(signExt24(vy)) << 24; mA = mB = true; break;
+                    default: rB = int64_t(signExt24(vx)) << 24; rA = int64_t(signExt24(vy)) << 24; mA = mB = true; break;
+                }
+            } else {
+                uint32_t vx = 0, vy = 0;
+                switch (dec->a) {
+                    case 0: vx = static_cast<uint32_t>((rA >> 24) & kMask24); vy = static_cast<uint32_t>(rA & kMask24); break;
+                    case 1: vx = static_cast<uint32_t>((rB >> 24) & kMask24); vy = static_cast<uint32_t>(rB & kMask24); break;
+                    case 2: vx = xyP[1]; vy = xyP[0]; break;
+                    case 3: vx = xyP[3]; vy = xyP[2]; break;
+                    case 4: vx = limAcc(rA); vy = static_cast<uint32_t>(rA & kMask24); break;
+                    case 5: vx = limAcc(rB); vy = static_cast<uint32_t>(rB & kMask24); break;
+                    case 6: vx = limAcc(rA); vy = limAcc(rB); break;
+                    default: vx = limAcc(rB); vy = limAcc(rA); break;
+                }
+                wrX(addr, vx); wrY(addr, vy);
+            }
+            if (wA && !mA) rA = aOut;
+            if (wB && !mB) rB = bOut;
+            V56_END_OP();
         }
         L_ParGeneric: {
             syncOut(); execParallel(dec->raw, dec->a); syncIn();
