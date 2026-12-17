@@ -100,7 +100,9 @@ void OpenAMVirusClassicProcessor::prepareToPlay(double sampleRate, int /*samples
     std::memset(dcX_, 0, sizeof(dcX_));
     std::memset(dcY_, 0, sizeof(dcY_));
     limiter_.prepare(sampleRate_);
-    setLatencySamples(limiter_.latencySamples());
+    const auto mode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
+    limiter_.setMode(mode);
+    setLatencySamples(suite::SafetyLimiter::latencyForMode(mode));
     const juce::SpinLock::ScopedLockType guard(boardLock_);
     board_.setHostSampleRate(sampleRate_);
 }
@@ -1035,10 +1037,11 @@ juce::String OpenAMVirusClassicProcessor::getCurrentPatchLabel() const {
 
 void OpenAMVirusClassicProcessor::applyExtendedSettings(const suite::ExtendedSettings& next) {
     extSettings_ = next;
-    limiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(std::clamp(next.rt.limiterMode, 0, 3)));
+    const auto mode = suite::SafetyLimiter::effectiveMode(next.rt.limiterMode, next.rt.zeroLatencyMode);
+    limiter_.setMode(mode);
     limiter_.setCeilingDb(next.rt.limiterCeilingDb);
     limiter_.setMasterVolumeDb(next.rt.masterVolumeDb);
-    setLatencySamples(limiter_.latencySamples());
+    setLatencySamples(suite::SafetyLimiter::latencyForMode(mode));
     const juce::SpinLock::ScopedLockType guard(boardLock_);
     board_.setTurboMidi(next.rt.turboMidi);
 }
