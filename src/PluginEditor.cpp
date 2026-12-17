@@ -212,7 +212,8 @@ void OpenAMVirusClassicEditor::togglePatchBrowser() {
             processor_.sendUiNoteOn(48, 96, 0);
             processor_.sendUiNoteOn(55, 92, 0);
             processor_.sendUiNoteOn(60, 96, 0);
-            juce::Timer::callAfterDelay(300, [safe = juce::Component::SafePointer<OpenAMVirusClassicEditor>(this)]() {
+            const juce::Component::SafePointer<OpenAMVirusClassicEditor> safe(this);
+            juce::Timer::callAfterDelay(300, [safe]() {
                 if (safe == nullptr)
                     return;
                 safe->processor_.sendUiNoteOff(48, 0);
