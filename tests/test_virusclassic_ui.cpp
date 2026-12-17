@@ -897,6 +897,24 @@ void testReviewFixups() {
                       !userRoot.getChildFile("User").getChildFile("InCustom.syx").existsAsFile(),
                   "onSavePatch saves into selected non-default user_* bank");
 
+            const auto outsideSyx = outsideDir.getChildFile("Secret.syx");
+            outsideSyx.replaceWithData("secret", 6);
+            const auto symSyx = userRoot.getChildFile("CustomBank").getChildFile("Secret.syx");
+            (void)outsideSyx.createSymbolicLink(symSyx, true);
+            const auto userZip = tmpDir.getChildFile("custom_bank.zip");
+            const bool userZipOk = proc.exportPatchPackZip(userZip, "user_CustomBank");
+            juce::ZipFile zUser(userZip);
+            check(userZipOk && zUser.getNumEntries() == 1 &&
+                      zUser.getEntry(0)->filename == "InCustom.syx",
+                  "exportPatchPackZip archives selected user_* bank .syx files and skips symlinked .syx");
+            symSyx.deleteFile();
+            check(proc.createUserPatchBank("EmptyBank"), "createUserPatchBank EmptyBank succeeds");
+            check(!proc.exportPatchPackZip(tmpDir.getChildFile("empty_user.zip"), "user_EmptyBank"),
+                  "exportPatchPackZip rejects empty user_* bank");
+            check(!proc.exportPatchPackZip(tmpDir.getChildFile("trav_user.zip"), "user_../outside"),
+                  "exportPatchPackZip rejects traversal user_* bankId");
+            check(proc.deleteUserPatchBank("user_EmptyBank"), "Cleanup user_EmptyBank");
+
             check(selectBankById("Bank A (RAM)"), "PatchBrowser selects Bank A (RAM) via selectedBankId()");
             nameEdit->setText("InDefault", false);
             if (saveAsBtn->onClick) saveAsBtn->onClick();

@@ -122,7 +122,7 @@ public:
 
     bool importSysexFile(const juce::File& file, juce::String* statusOut = nullptr);
     bool exportCurrentSingleSysex(const juce::File& file) const;
-    bool exportPatchPackZip(const juce::File& destZip);
+    bool exportPatchPackZip(const juce::File& destZip, const juce::String& bankId = {});
     bool exportSingleDumpBytes(std::array<uint8_t, 256>& out256) const;
     bool applySingleDumpBytes(const uint8_t in256[256], bool preserveLocked = true);
 
