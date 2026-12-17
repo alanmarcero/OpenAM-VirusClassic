@@ -59,6 +59,7 @@ OpenAMVirusClassicProcessor::OpenAMVirusClassicProcessor()
         const juce::SpinLock::ScopedLockType guard(boardLock_);
         board_.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
         board_.setHostSampleRate(sampleRate_);
+        board_.setTurboMidi(extSettings_.rt.turboMidi);
         prevDspInsns_ = board_.dsp.totalInsns;
         prevDspIdle_ = board_.dsp.idleInsns;
         romSummary_ = formatRomSummary(board_.rom);
@@ -94,11 +95,30 @@ OpenAMVirusClassicProcessor::~OpenAMVirusClassicProcessor() {
 }
 
 void OpenAMVirusClassicProcessor::prepareToPlay(double sampleRate, int /*samplesPerBlock*/) {
-    sampleRate_ = (sampleRate > 8000.0) ? sampleRate : 48000.0;
+    sampleRate_ = (sampleRate > 8000.0 && std::isfinite(sampleRate)) ? sampleRate : 48000.0;
+    dcR_ = static_cast<float>(std::exp(-6.28318530717958647692 * 5.0 / sampleRate_));
+    std::memset(dcX_, 0, sizeof(dcX_));
+    std::memset(dcY_, 0, sizeof(dcY_));
     limiter_.prepare(sampleRate_);
     setLatencySamples(limiter_.latencySamples());
     const juce::SpinLock::ScopedLockType guard(boardLock_);
     board_.setHostSampleRate(sampleRate_);
+}
+
+void OpenAMVirusClassicProcessor::reset() {
+    limiter_.reset();
+    keyboardState.reset();
+    const juce::SpinLock::ScopedLockType guard(boardLock_);
+    std::memset(dcX_, 0, sizeof(dcX_));
+    std::memset(dcY_, 0, sizeof(dcY_));
+    releaseTrackedNotesLocked(-1);
+    for (uint8_t ch = 0; ch < 16; ++ch) {
+        const uint8_t msg[6] = {
+            static_cast<uint8_t>(0xB0u | ch), 64u, 0u,
+            static_cast<uint8_t>(0xB0u | ch), 123u, 0u
+        };
+        board_.pushMidiMessage(msg, sizeof(msg));
+    }
 }
 
 bool OpenAMVirusClassicProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -126,18 +146,55 @@ bool OpenAMVirusClassicProcessor::enqueueCmd(const UiCmd& cmd) noexcept {
     return true;
 }
 
-void OpenAMVirusClassicProcessor::trackHeldNote(int note, bool isOn) noexcept {
+void OpenAMVirusClassicProcessor::trackHeldNote(int channel, int note, bool isOn) noexcept {
     if (note < 0 || note > 127)
         return;
+    const size_t ch = static_cast<size_t>(channel & 0x0F);
     if (note < 64) {
         const uint64_t mask = 1ULL << static_cast<uint64_t>(note);
-        if (isOn) heldNotesLo.fetch_or(mask, std::memory_order_relaxed);
-        if (!isOn) heldNotesLo.fetch_and(~mask, std::memory_order_relaxed);
+        if (isOn) activeNotesChLo_[ch] |= mask;
+        else      activeNotesChLo_[ch] &= ~mask;
+        uint64_t any = 0;
+        for (uint64_t m : activeNotesChLo_) any |= m;
+        heldNotesLo.store(any, std::memory_order_relaxed);
         return;
     }
     const uint64_t mask = 1ULL << static_cast<uint64_t>(note - 64);
-    if (isOn) heldNotesHi.fetch_or(mask, std::memory_order_relaxed);
-    if (!isOn) heldNotesHi.fetch_and(~mask, std::memory_order_relaxed);
+    if (isOn) activeNotesChHi_[ch] |= mask;
+    else      activeNotesChHi_[ch] &= ~mask;
+    uint64_t any = 0;
+    for (uint64_t m : activeNotesChHi_) any |= m;
+    heldNotesHi.store(any, std::memory_order_relaxed);
+}
+
+void OpenAMVirusClassicProcessor::releaseTrackedNotesLocked(int channelOrNeg1) noexcept {
+    const int chStart = (channelOrNeg1 >= 0) ? (channelOrNeg1 & 0x0F) : 0;
+    const int chEnd   = (channelOrNeg1 >= 0) ? chStart : 15;
+    for (int ch = chStart; ch <= chEnd; ++ch) {
+        uint64_t lo = activeNotesChLo_[static_cast<size_t>(ch)];
+        uint64_t hi = activeNotesChHi_[static_cast<size_t>(ch)];
+        for (int n = 0; lo != 0 && n < 64; ++n, lo >>= 1) {
+            if (lo & 1ULL) {
+                const uint8_t off[3] = { static_cast<uint8_t>(0x80u | ch), static_cast<uint8_t>(n), 0u };
+                board_.pushMidiMessage(off, 3);
+            }
+        }
+        for (int n = 0; hi != 0 && n < 64; ++n, hi >>= 1) {
+            if (hi & 1ULL) {
+                const uint8_t off[3] = { static_cast<uint8_t>(0x80u | ch), static_cast<uint8_t>(64 + n), 0u };
+                board_.pushMidiMessage(off, 3);
+            }
+        }
+        activeNotesChLo_[static_cast<size_t>(ch)] = 0;
+        activeNotesChHi_[static_cast<size_t>(ch)] = 0;
+    }
+    uint64_t anyLo = 0, anyHi = 0;
+    for (int ch = 0; ch < 16; ++ch) {
+        anyLo |= activeNotesChLo_[static_cast<size_t>(ch)];
+        anyHi |= activeNotesChHi_[static_cast<size_t>(ch)];
+    }
+    heldNotesLo.store(anyLo, std::memory_order_relaxed);
+    heldNotesHi.store(anyHi, std::memory_order_relaxed);
 }
 
 void OpenAMVirusClassicProcessor::sendParamToBoard(const virusclassic::ParamSpec& spec, int value, uint8_t activePart) noexcept {
@@ -182,14 +239,14 @@ void OpenAMVirusClassicProcessor::drainCmdRingOnAudioThread() noexcept {
                                          static_cast<uint8_t>(c.a & 0x7Fu),
                                          static_cast<uint8_t>(std::clamp<int>(c.b, 1, 127)) };
                 board_.pushMidiMessage(msg, 3);
-                trackHeldNote(c.a, true);
+                trackHeldNote(c.c, c.a, true);
                 return;
             }
             case UiCmd::Type::NoteOff: {
                 const uint8_t msg[3] = { static_cast<uint8_t>(0x80u | (c.c & 0x0Fu)),
                                          static_cast<uint8_t>(c.a & 0x7Fu), 0u };
                 board_.pushMidiMessage(msg, 3);
-                trackHeldNote(c.a, false);
+                trackHeldNote(c.c, c.a, false);
                 return;
             }
             case UiCmd::Type::PitchWheel: {
@@ -258,13 +315,11 @@ void OpenAMVirusClassicProcessor::drainCmdRingOnAudioThread() noexcept {
                 return;
             }
             case UiCmd::Type::Panic: {
-                heldNotesLo.store(0, std::memory_order_relaxed);
-                heldNotesHi.store(0, std::memory_order_relaxed);
+                releaseTrackedNotesLocked(-1);
                 pitchBendNow.store(0.0f, std::memory_order_relaxed);
-                const uint8_t pb[3] = { 0xE0u, 0x00u, 0x40u };
-                board_.pushMidiMessage(pb, 3);
-                for (uint8_t ch = 0; ch < 4; ++ch) {
-                    const uint8_t msg[9] = {
+                for (uint8_t ch = 0; ch < 16; ++ch) {
+                    const uint8_t msg[12] = {
+                        static_cast<uint8_t>(0xE0u | ch), 0x00u, 0x40u,
                         static_cast<uint8_t>(0xB0u | ch), 64u, 0u,
                         static_cast<uint8_t>(0xB0u | ch), 120u, 0u,
                         static_cast<uint8_t>(0xB0u | ch), 123u, 0u
@@ -309,10 +364,11 @@ void OpenAMVirusClassicProcessor::handleIncomingMidiOnAudioThread(const juce::Mi
         if (raw == nullptr || sz <= 0)
             continue;
 
+        const int midiCh = (msg.getChannel() > 0) ? ((msg.getChannel() - 1) & 0x0F) : 0;
         if (msg.isNoteOn())
-            trackHeldNote(msg.getNoteNumber(), msg.getVelocity() > 0);
+            trackHeldNote(midiCh, msg.getNoteNumber(), msg.getVelocity() > 0);
         if (msg.isNoteOff())
-            trackHeldNote(msg.getNoteNumber(), false);
+            trackHeldNote(midiCh, msg.getNoteNumber(), false);
         if (msg.isPitchWheel()) {
             const float norm = static_cast<float>(msg.getPitchWheelValue() - 8192) / 8192.0f;
             pitchBendNow.store(std::clamp(norm, -1.0f, 1.0f), std::memory_order_relaxed);
@@ -331,8 +387,9 @@ void OpenAMVirusClassicProcessor::handleIncomingMidiOnAudioThread(const juce::Mi
                 board_.pushMidiMessage(pb, 3);
             }
             if (cc == 120 || cc == 123) {
-                heldNotesLo.store(0, std::memory_order_relaxed);
-                heldNotesHi.store(0, std::memory_order_relaxed);
+                releaseTrackedNotesLocked(midiCh);
+                const uint8_t cc64[3] = { static_cast<uint8_t>(0xB0u | midiCh), 64u, 0u };
+                board_.pushMidiMessage(cc64, 3);
             }
             if (cc == 32 && val >= 0 && val < 8)
                 currentBank_.store(val, std::memory_order_relaxed);
@@ -386,11 +443,10 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
     const int totalCh = buffer.getNumChannels();
-    for (int ch = 0; ch < totalCh; ++ch)
-        buffer.clear(ch, 0, numSamples);
 
     const juce::SpinLock::ScopedTryLockType guard(boardLock_);
     if (!guard.isLocked()) {
+        buffer.clear();
         midiMessages.clear();
         return;
     }
@@ -405,6 +461,10 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         return;
 
     auto mainBus = getBusBuffer(buffer, false, 0);
+    if (mainBus.getNumChannels() <= 0) {
+        buffer.clear();
+        return;
+    }
     const bool hasMainR = mainBus.getNumChannels() >= 2 && totalCh >= 2;
     const bool hasOut2 = getBusCount(false) > 1 && getBus(false, 1)->isEnabled() &&
                          getBusBuffer(buffer, false, 1).getNumChannels() >= 2;
@@ -437,6 +497,24 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         }
 
         board_.renderHostBlock(mL, mR, o2L, o2R, o3L, o3R, eL, eR, chunk);
+        const float rDc = dcR_;
+        auto applyDc = [&](float* ptr, int ch) {
+            float x1 = dcX_[ch];
+            float y1 = dcY_[ch];
+            for (int i = 0; i < chunk; ++i) {
+                const float x = ptr[i];
+                const float y = x - x1 + rDc * y1;
+                x1 = x;
+                y1 = (std::abs(y) < 1e-24f) ? 0.0f : y;
+                ptr[i] = y1;
+            }
+            dcX_[ch] = x1;
+            dcY_[ch] = y1;
+        };
+        applyDc(mL, 0);
+        applyDc(mR, 1);
+        if (hasOut2) { applyDc(o2L, 2); applyDc(o2R, 3); }
+        if (hasOut3) { applyDc(o3L, 4); applyDc(o3R, 5); }
         limiter_.process(mL, mR, chunk);
         if (!hasMainR) {
             for (int i = 0; i < chunk; ++i)
@@ -456,6 +534,22 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             }
         }
         offset += chunk;
+    }
+
+    // Clear any host buffer channels not driven by active output buses (after reading EXT IN).
+    for (int ch = 0; ch < totalCh; ++ch) {
+        const float* pCh = buffer.getReadPointer(ch);
+        bool isOut = (pCh == mainBus.getReadPointer(0)) || (hasMainR && pCh == mainBus.getReadPointer(1));
+        if (!isOut && hasOut2) {
+            const auto b2 = getBusBuffer(buffer, false, 1);
+            isOut = (pCh == b2.getReadPointer(0) || pCh == b2.getReadPointer(1));
+        }
+        if (!isOut && hasOut3) {
+            const auto b3 = getBusBuffer(buffer, false, 2);
+            isOut = (pCh == b3.getReadPointer(0) || pCh == b3.getReadPointer(1));
+        }
+        if (!isOut)
+            buffer.clear(ch, 0, numSamples);
     }
 
     const float* tapPtrs[2] = {
@@ -561,8 +655,9 @@ void OpenAMVirusClassicProcessor::applyEditBufferToApvts(const uint8_t data256[2
             continue;
         val = std::clamp(val, s->minVal, s->maxVal);
         if (auto* p = apvts_.getParameter(s->id)) {
-            p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(val)));
-            lastSentParamVal_[i] = val;
+            const float norm = std::clamp(p->convertTo0to1(static_cast<float>(val)), 0.0f, 1.0f);
+            p->setValueNotifyingHost(norm);
+            lastSentParamVal_[i] = juce::roundToInt(p->convertFrom0to1(norm));
         }
     }
     inProgramSync_.store(false, std::memory_order_release);
@@ -728,6 +823,7 @@ bool OpenAMVirusClassicProcessor::installBootedBoard(virusclassic::VirusClassicB
         const juce::SpinLock::ScopedLockType guard(boardLock_);
         board_.copyStateFrom(fresh);
         board_.setHostSampleRate(sampleRate_);
+        board_.setTurboMidi(extSettings_.rt.turboMidi);
         prevDspInsns_ = board_.dsp.totalInsns;
         prevDspIdle_ = board_.dsp.idleInsns;
     }
@@ -943,6 +1039,8 @@ void OpenAMVirusClassicProcessor::applyExtendedSettings(const suite::ExtendedSet
     limiter_.setCeilingDb(next.rt.limiterCeilingDb);
     limiter_.setMasterVolumeDb(next.rt.masterVolumeDb);
     setLatencySamples(limiter_.latencySamples());
+    const juce::SpinLock::ScopedLockType guard(boardLock_);
+    board_.setTurboMidi(next.rt.turboMidi);
 }
 
 std::vector<suite::ParamChoiceItem> OpenAMVirusClassicProcessor::buildParamChoices() const {
@@ -1260,7 +1358,10 @@ void OpenAMVirusClassicProcessor::setStateInformation(const void* data, int size
         savedEditorH_.store(std::clamp(root->getIntAttribute("editorH", kDefaultEditorH), 260, 2160),
                             std::memory_order_relaxed);
         rebuildPatchManagerBanks();
-        std::fill(lastSentParamVal_.begin(), lastSentParamVal_.end(), -9999);
+        {
+            const juce::SpinLock::ScopedLockType guard(boardLock_);
+            std::fill(lastSentParamVal_.begin(), lastSentParamVal_.end(), -9999);
+        }
     }
 
     // Call outside suppressMarkingDirty() so explicit external loads mark session dirty when UI is open.

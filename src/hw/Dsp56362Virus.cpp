@@ -736,7 +736,7 @@ void Dsp56362Virus::writePeriph(uint32_t addr, uint32_t val) {
 // -----------------------------------------------------------------------------
 uint32_t Dsp56362Virus::readAccLimited(int64_t acc) {
     if (sr & SR_S1)
-        acc = signExt56(acc << 1);
+        acc <<= 1;
     if ((sr & SR_S1) == 0 && (sr & SR_S0))
         acc >>= 1;
     const int64_t ext = acc >> 47;
@@ -755,8 +755,8 @@ uint32_t Dsp56362Virus::readReg(uint8_t idx) {
         case REG_Y1: return y1;
         case REG_A0: return static_cast<uint32_t>(a & kMask24);
         case REG_B0: return static_cast<uint32_t>(b & kMask24);
-        case REG_A2: return static_cast<uint32_t>((a >> 48) & 0xFFu);
-        case REG_B2: return static_cast<uint32_t>((b >> 48) & 0xFFu);
+        case REG_A2: return static_cast<uint32_t>(static_cast<int32_t>(a >> 48)) & kMask24;
+        case REG_B2: return static_cast<uint32_t>(static_cast<int32_t>(b >> 48)) & kMask24;
         case REG_A1: return static_cast<uint32_t>((a >> 24) & kMask24);
         case REG_B1: return static_cast<uint32_t>((b >> 24) & kMask24);
         case REG_A:  return readAccLimited(a);
@@ -1297,10 +1297,12 @@ void Dsp56362Virus::execParallel(uint32_t op, uint8_t moveType) {
                 const uint32_t vx = readX(addr);
                 const uint32_t vy = readY(addr);
                 switch (lreg) {
-                    case 0: case 4: a = signExt56((int64_t(signExt24(vx)) << 24) | int64_t(vy)); moveWroteA = true; break;
-                    case 1: case 5: b = signExt56((int64_t(signExt24(vx)) << 24) | int64_t(vy)); moveWroteB = true; break;
+                    case 0: a = signExt56((a & 0x00FF000000000000LL) | (int64_t(vx) << 24) | int64_t(vy)); moveWroteA = true; break;
+                    case 1: b = signExt56((b & 0x00FF000000000000LL) | (int64_t(vx) << 24) | int64_t(vy)); moveWroteB = true; break;
                     case 2: x1 = vx; x0 = vy; break;
                     case 3: y1 = vx; y0 = vy; break;
+                    case 4: a = signExt56((int64_t(signExt24(vx)) << 24) | int64_t(vy)); moveWroteA = true; break;
+                    case 5: b = signExt56((int64_t(signExt24(vx)) << 24) | int64_t(vy)); moveWroteB = true; break;
                     case 6: writeReg(REG_A, vx); writeReg(REG_B, vy); moveWroteA = moveWroteB = true; break;
                     case 7: writeReg(REG_B, vx); writeReg(REG_A, vy); moveWroteA = moveWroteB = true; break;
                 }
@@ -2959,10 +2961,12 @@ void Dsp56362Virus::execDecoded(const DecodedOp& dec) {
                 const uint32_t vx = fastReadX(addr);
                 const uint32_t vy = fastReadY(addr);
                 switch (dec.a) {
-                    case 0: case 4: a = signExt56((int64_t(signExt24(vx)) << 24) | int64_t(vy)); mA = true; break;
-                    case 1: case 5: b = signExt56((int64_t(signExt24(vx)) << 24) | int64_t(vy)); mB = true; break;
+                    case 0: a = signExt56((a & 0x00FF000000000000LL) | (int64_t(vx) << 24) | int64_t(vy)); mA = true; break;
+                    case 1: b = signExt56((b & 0x00FF000000000000LL) | (int64_t(vx) << 24) | int64_t(vy)); mB = true; break;
                     case 2: x1 = vx; x0 = vy; break;
                     case 3: y1 = vx; y0 = vy; break;
+                    case 4: a = signExt56((int64_t(signExt24(vx)) << 24) | int64_t(vy)); mA = true; break;
+                    case 5: b = signExt56((int64_t(signExt24(vx)) << 24) | int64_t(vy)); mB = true; break;
                     case 6: a = int64_t(signExt24(vx)) << 24; b = int64_t(signExt24(vy)) << 24; mA = mB = true; break;
                     case 7: b = int64_t(signExt24(vx)) << 24; a = int64_t(signExt24(vy)) << 24; mA = mB = true; break;
                 }
@@ -3342,7 +3346,7 @@ int Dsp56362Virus::runInstructions(int maxInsns) {
     };
     auto limAcc = [&](int64_t acc) -> uint32_t {
         if ((rSr & (SR_S0 | SR_S1)) != 0) {
-            if (rSr & SR_S1) acc = signExt56(acc << 1);
+            if (rSr & SR_S1) acc <<= 1;
             if ((rSr & SR_S1) == 0) acc >>= 1;
         }
         const int64_t ext = acc >> 47;

@@ -68,6 +68,7 @@ public:
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
+    void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
@@ -192,7 +193,8 @@ private:
     void syncChangedParamsToBoard() noexcept;
     void sendParamToBoard(const virusclassic::ParamSpec& spec, int value, uint8_t activePart) noexcept;
     void handleIncomingMidiOnAudioThread(const juce::MidiBuffer& midi) noexcept;
-    void trackHeldNote(int note, bool isOn) noexcept;
+    void trackHeldNote(int channel, int note, bool isOn) noexcept;
+    void releaseTrackedNotesLocked(int channelOrNeg1) noexcept;
     void publishTelemetryOnAudioThread(uint64_t dAct, uint64_t dIdl, float hostCpuPct, int numSamples) noexcept;
     void applyEditBufferToApvts(const uint8_t data256[256], bool preserveLocked);
     void captureCurrentEditBuffer(uint8_t out256[256]) const;
@@ -230,6 +232,12 @@ private:
     std::array<float, kChunkSize> out3ScratchR_{};
     std::array<float, kChunkSize> extScratchL_{};
     std::array<float, kChunkSize> extScratchR_{};
+    // 5 Hz AC-coupling DC blocker modeling analog DAC output jacks (6 output channels).
+    float dcR_ = 0.999345f;
+    float dcX_[6]{};
+    float dcY_[6]{};
+    std::array<uint64_t, 16> activeNotesChLo_{};
+    std::array<uint64_t, 16> activeNotesChHi_{};
     uint64_t prevDspInsns_ = 0;
     uint64_t prevDspIdle_ = 0;
     int telemetryDecim_ = 0;
