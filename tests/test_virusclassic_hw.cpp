@@ -214,6 +214,19 @@ void testSiliconPrimitives() {
         const bool euS1 = (d.sr & (virusclassic::Dsp56362Virus::SR_E | virusclassic::Dsp56362Virus::SR_U)) == virusclassic::Dsp56362Virus::SR_E;
         check(euS0 && euS1, "DSP56362 E/U flags shift with SR_S0/SR_S1 scaling modes");
 
+        // Wave 4A regression: ADDL/SUBL intermediate left-shift overflow sets V|L
+        d.writeP(0x148, 0x200012u); d.writeP(0x149, 0x000000u); // ADDL B, A
+        d.writeP(0x14A, 0x200016u); d.writeP(0x14B, 0x000000u); // SUBL B, A
+        d.a = 0x0040000000000000LL; d.b = 0; d.sr = 0x0300u; d.pc = 0x148; d.step();
+        const bool addlStep = (d.a == -0x0080000000000000LL) &&
+            ((d.sr & (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L)) == (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L));
+        d.a = 0x0040000000000000LL; d.b = 0; d.sr = 0x0300u; d.pc = 0x148; d.runInstructions(1);
+        const bool addlRun = (d.a == -0x0080000000000000LL) &&
+            ((d.sr & (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L)) == (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L));
+        d.a = -0x0040000000000001LL; d.b = 0; d.sr = 0x0300u; d.pc = 0x14A; d.runInstructions(1);
+        const bool sublRun = ((d.sr & (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L)) == (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L));
+        check(addlStep && addlRun && sublRun, "DSP56362 ADDL/SUBL set V|L on intermediate left-shift overflow");
+
         // Sab80c535 ORL/ANL C, bit must always fetch operand byte (no short-circuit)
         uint8_t scRom[8] = { 0x72, 0x00, 0x82, 0x00, 0xA0, 0x00, 0xB0, 0x00 };
         virusclassic::Sab80c535 sc;
