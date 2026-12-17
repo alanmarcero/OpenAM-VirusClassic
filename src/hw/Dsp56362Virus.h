@@ -159,10 +159,13 @@ public:
         uint8_t  b       = 0;
         uint8_t  c       = 0;
         uint8_t  d       = 0;
+        uint8_t  needCcr = 1;
     };
 
     std::vector<DecodedOp> pCacheInt;
     std::vector<DecodedOp> pCacheExt;
+    std::array<uint8_t, kExtSize / 256> extCodePage{};
+    void* compileHandler = nullptr;
 
     // HDI08 Host Interface ($FFFFC0..$FFFFC7)
     struct Hdi08 {
@@ -325,9 +328,13 @@ private:
         if (addr >= kExtBase && addr < kExtBase + kExtSize) {
             const uint32_t idx = addr - kExtBase;
             extRam[idx] = val;
-            if (pCacheExt[idx].kind != DecKind::Uncompiled) {
+            if (extCodePage[idx >> 8] && pCacheExt[idx].kind != DecKind::Uncompiled) {
                 pCacheExt[idx].kind = DecKind::Uncompiled;
-                pCacheExt[idx].handler = nullptr;
+                pCacheExt[idx].handler = compileHandler;
+            }
+            if (idx > 0 && extCodePage[(idx - 1u) >> 8] && pCacheExt[idx - 1u].kind != DecKind::Uncompiled) {
+                pCacheExt[idx - 1u].kind = DecKind::Uncompiled;
+                pCacheExt[idx - 1u].handler = compileHandler;
             }
             return;
         }
@@ -359,9 +366,13 @@ private:
         if (addr >= kExtBase && addr < kExtBase + kExtSize) {
             const uint32_t idx = addr - kExtBase;
             extRam[idx] = val;
-            if (pCacheExt[idx].kind != DecKind::Uncompiled) {
+            if (extCodePage[idx >> 8] && pCacheExt[idx].kind != DecKind::Uncompiled) {
                 pCacheExt[idx].kind = DecKind::Uncompiled;
-                pCacheExt[idx].handler = nullptr;
+                pCacheExt[idx].handler = compileHandler;
+            }
+            if (idx > 0 && extCodePage[(idx - 1u) >> 8] && pCacheExt[idx - 1u].kind != DecKind::Uncompiled) {
+                pCacheExt[idx - 1u].kind = DecKind::Uncompiled;
+                pCacheExt[idx - 1u].handler = compileHandler;
             }
             return;
         }

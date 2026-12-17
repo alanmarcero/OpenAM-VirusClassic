@@ -150,6 +150,25 @@ void testSiliconPrimitives() {
         check(d.x0 == 0x7FFFFFu && (d.sr & virusclassic::Dsp56362Virus::SR_L) != 0,
               "DSP56362 SR_S1 scale-up saturates +0x40000000000000 to +0x7FFFFF without sign flip");
 
+        // RND and MACR 56-bit overflow must set V and sticky L
+        d.sr = 0x0300u;
+        d.a = 0x007FFFFFFFFFFFFELL;
+        d.writeP(3, 0x200011u); // RND A
+        d.pc = 3;
+        d.step();
+        const bool rndStepOk = (d.a == -0x0080000000000000LL) &&
+                               ((d.sr & (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L)) ==
+                                (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L));
+        d.sr = 0x0300u;
+        d.a = 0x007FFFFFFFFFFFFELL;
+        d.x0 = 0x7FFFFFu;
+        d.writeP(4, 0x200083u); // MACR +X0, X0, A
+        d.pc = 4;
+        d.runInstructions(1);
+        const bool macrRunOk = ((d.sr & (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L)) ==
+                                (virusclassic::Dsp56362Virus::SR_V | virusclassic::Dsp56362Virus::SR_L));
+        check(rndStepOk && macrRunOk, "DSP56362 RND and MACR set V|L on 56-bit overflow");
+
         virusclassic::VirusClassicBoard empty;
         float z[4] = { 1.0f, -2.0f, 3.0f, -4.0f };
         empty.renderHostBlock(z, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0);
