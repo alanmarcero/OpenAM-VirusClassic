@@ -200,6 +200,20 @@ void testSiliconPrimitives() {
         d.b = 0; d.sr = 0x0300u; d.pc = 0x134; d.step();
         check(d.b == -3LL, "DSP56362 EXTRACT sign-extends across bit 55 when offset+width > 56");
 
+        // Wave 3B regressions: MOVE A, L:$10 48-bit saturation; E/U under SR_S0/SR_S1
+        d.writeP(0x144, 0x481000u); d.writeP(0x145, 0x000000u);
+        d.a = 0x0123456789ABCDELL; d.sr = 0x0300u; d.pc = 0x144; d.runInstructions(1);
+        const bool lPos = (d.readX(0x10) == 0x7FFFFFu && d.readY(0x10) == 0xFFFFFFu && (d.sr & virusclassic::Dsp56362Virus::SR_L) != 0u);
+        d.a = -0x0123456789ABCDELL; d.sr = 0x0300u; d.pc = 0x144; d.step();
+        const bool lNeg = (d.readX(0x10) == 0x800000u && d.readY(0x10) == 0x000000u && (d.sr & virusclassic::Dsp56362Virus::SR_L) != 0u);
+        check(lPos && lNeg, "DSP56362 MOVE A, L:$10 performs 48-bit saturation on overflow");
+        d.writeP(0x146, 0x200003u); d.writeP(0x147, 0x000000u);
+        d.a = 1LL << 46; d.sr = 0x0300u | virusclassic::Dsp56362Virus::SR_S0; d.pc = 0x146; d.runInstructions(1);
+        const bool euS0 = (d.sr & (virusclassic::Dsp56362Virus::SR_E | virusclassic::Dsp56362Virus::SR_U)) == virusclassic::Dsp56362Virus::SR_U;
+        d.a = 1LL << 46; d.sr = 0x0300u | virusclassic::Dsp56362Virus::SR_S1; d.pc = 0x146; d.step();
+        const bool euS1 = (d.sr & (virusclassic::Dsp56362Virus::SR_E | virusclassic::Dsp56362Virus::SR_U)) == virusclassic::Dsp56362Virus::SR_E;
+        check(euS0 && euS1, "DSP56362 E/U flags shift with SR_S0/SR_S1 scaling modes");
+
         // Sab80c535 ORL/ANL C, bit must always fetch operand byte (no short-circuit)
         uint8_t scRom[8] = { 0x72, 0x00, 0x82, 0x00, 0xA0, 0x00, 0xB0, 0x00 };
         virusclassic::Sab80c535 sc;
