@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Alan Marcero (OpenAM-VirusClassic) */
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "VirusClassicPresets.h"
 
 #include <algorithm>
 #include <chrono>
@@ -232,6 +233,44 @@ void setParamWithGesture(juce::RangedAudioParameter& param, float rawVal) {
     param.beginChangeGesture();
     param.setValueNotifyingHost(norm);
     param.endChangeGesture();
+}
+
+struct BundledPresetBank {
+    const char* id;
+    const char* name;
+    std::vector<std::array<uint8_t, 256>> patches;
+};
+
+const std::array<BundledPresetBank, 2>& bundledPresetBanks() {
+    static const std::array<BundledPresetBank, 2> kBanks = [] {
+        const auto load = [](const char* id, const char* name, const char* raw, int size) {
+            BundledPresetBank bank{ id, name, {} };
+            if (raw != nullptr && size > 0) {
+                bank.patches = virusclassic::parseSingleDumpsFromSysex(
+                    reinterpret_cast<const uint8_t*>(raw), static_cast<size_t>(size));
+            }
+            return bank;
+        };
+        return std::array<BundledPresetBank, 2>{{
+            load("bundled_alan_m_bank_a", "Alan M Bank A",
+                 virusclassicpresets::Alan_M_VirusClassic_Bank_A_syx,
+                 virusclassicpresets::Alan_M_VirusClassic_Bank_A_syxSize),
+            load("bundled_alan_m_virus_ti_classic", "Alan M: Virus TI Classic",
+                 virusclassicpresets::Alan_M_VirusTI_ClassicSubset_63_syx,
+                 virusclassicpresets::Alan_M_VirusTI_ClassicSubset_63_syxSize)
+        }};
+    }();
+    return kBanks;
+}
+
+const std::array<uint8_t, 256>* findBundledPresetPatch(const juce::String& bankId, int slotIndex) {
+    if (slotIndex < 0)
+        return nullptr;
+    for (const auto& bank : bundledPresetBanks()) {
+        if (bankId == bank.id && static_cast<size_t>(slotIndex) < bank.patches.size())
+            return &bank.patches[static_cast<size_t>(slotIndex)];
+    }
+    return nullptr;
 }
 
 } // namespace
@@ -2053,15 +2092,44 @@ void OpenAMVirusClassicProcessor::rebuildPatchManagerBanksInternal(bool refreshR
         valid = bankCacheValid_;
     }
 
+    const auto& bundled = bundledPresetBanks();
     std::vector<suite::BankRecord> banks;
-    banks.reserve(12);
+    banks.reserve(bundled.size() + static_cast<size_t>(kNumHwBanks) + 4u);
+    int nextOrigIdx = 0;
+    for (const auto& src : bundled) {
+        suite::BankRecord rec;
+        rec.id = src.id;
+        rec.name = src.name;
+        rec.kind = suite::BankKind::Factory;
+        rec.readOnly = true;
+        rec.originalIndex = nextOrigIdx++;
+        rec.patches.reserve(src.patches.size());
+        for (size_t i = 0; i < src.patches.size(); ++i) {
+            const uint8_t* raw = src.patches[i].data();
+            const int slot = static_cast<int>(i);
+            suite::PatchRecord pr;
+            pr.uri = rec.id + "::" + juce::String(slot);
+            pr.bankId = rec.id;
+            pr.bankIndex = -1;
+            pr.slotIndex = slot;
+            const juce::String nm = virusclassic::extractSingleName(raw);
+            pr.name = juce::String(slot).paddedLeft('0', 3) + " " + (nm.isEmpty() ? juce::String("Init") : nm);
+            pr.nativeCategory = virusclassic::categoryNameForByte(raw[251]);
+            pr.stdCategory = suite::mapNativeCategoryToStandard(pr.nativeCategory);
+            pr.contentHash = suite::fnv1a64(raw, 256);
+            pr.readOnly = true;
+            rec.patches.push_back(std::move(pr));
+        }
+        banks.push_back(std::move(rec));
+    }
+
     for (int b = 0; b < kNumHwBanks; ++b) {
         suite::BankRecord rec;
         rec.id = kBankNames[b];
         rec.name = kBankNames[b];
         rec.kind = (b >= 2 && b <= 7) ? suite::BankKind::HardwareRom : suite::BankKind::Factory;
         rec.readOnly = (b >= 2 && b <= 7);
-        rec.originalIndex = b;
+        rec.originalIndex = nextOrigIdx++;
         if (!valid[static_cast<size_t>(b)]) {
             banks.push_back(std::move(rec));
             continue;
@@ -2093,7 +2161,7 @@ void OpenAMVirusClassicProcessor::rebuildPatchManagerBanksInternal(bool refreshR
     if (userRoot != juce::File() && userRoot.isDirectory() && !userRoot.isSymbolicLink()) {
         auto dirs = userRoot.findChildFiles(juce::File::findDirectories, false);
         dirs.sort();
-        int uIdx = kNumHwBanks;
+        int uIdx = nextOrigIdx;
         for (const auto& dir : dirs) {
             if (dir.isSymbolicLink() || !dir.isAChildOf(userRoot) ||
                 dir.getParentDirectory() != userRoot)
@@ -2148,7 +2216,41 @@ void OpenAMVirusClassicProcessor::rebuildPatchManagerBanksInternal(bool refreshR
     patchManager_.setBanks(std::move(banks));
 }
 
+bool OpenAMVirusClassicProcessor::loadSingleDumpRecord(const uint8_t data256[256], const suite::PatchRecord& rec,
+                                                       const juce::String& label, bool preserveLocked) {
+    const int prevBank = currentBank_.load(std::memory_order_relaxed);
+    const int nextBank = (prevBank == 8) ? 0 : std::clamp(prevBank, 0, 7);
+    const int nextProg = std::clamp(rec.slotIndex, 0, 127);
+    if (!applySingleDumpBytes(data256, preserveLocked))
+        return false;
+    pendingAudioHostProgram_.store(-1, std::memory_order_release);
+    pendingUiHostProgram_.store(-1, std::memory_order_release);
+    currentBank_.store(nextBank, std::memory_order_relaxed);
+    currentProgram_.store(nextProg, std::memory_order_relaxed);
+    setUserPatchLabel(label);
+    if (isOnMessageThread()) {
+        patchManager_.recordRecent(rec.uri);
+        updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
+        pushUndoSnapshot("load");
+    }
+    return true;
+}
+
 bool OpenAMVirusClassicProcessor::loadPatchRecord(const suite::PatchRecord& rec) {
+    if (const auto* bundled = findBundledPresetPatch(rec.bankId, rec.slotIndex)) {
+        bool romReady = false;
+        {
+            const juce::SpinLock::ScopedLockType guard(boardLock_);
+            romReady = (board_ != nullptr && board_->rom.valid && board_->isBooted());
+        }
+        if (!romReady) {
+            setStatusToast("Load a valid Virus Classic ROM first");
+            return false;
+        }
+        const juce::String nm = virusclassic::extractSingleName(bundled->data());
+        // Preserve raw OS 4.90 bytes (bypassing locks) in the live edit buffer without touching RAM A/B.
+        return loadSingleDumpRecord(bundled->data(), rec, nm.isNotEmpty() ? nm : rec.name, false);
+    }
     if (rec.sourceFile != juce::File() && rec.sourceFile.existsAsFile()) {
         const auto fsz = rec.sourceFile.getSize();
         juce::MemoryBlock mb;
@@ -2158,22 +2260,8 @@ bool OpenAMVirusClassicProcessor::loadPatchRecord(const suite::PatchRecord& rec)
             static_cast<const uint8_t*>(mb.getData()), mb.getSize());
         if (dumps.empty())
             return false;
-        const int prevBank = currentBank_.load(std::memory_order_relaxed);
-        const int nextBank = (prevBank == 8) ? 0 : std::clamp(prevBank, 0, 7);
-        const int nextProg = std::clamp(rec.slotIndex, 0, 127);
-        if (!applySingleDumpBytes(dumps[0].data.data(), true))
-            return false;
-        pendingAudioHostProgram_.store(-1, std::memory_order_release);
-        pendingUiHostProgram_.store(-1, std::memory_order_release);
-        currentBank_.store(nextBank, std::memory_order_relaxed);
-        currentProgram_.store(nextProg, std::memory_order_relaxed);
-        setUserPatchLabel(rec.name.isNotEmpty() ? rec.name : rec.sourceFile.getFileNameWithoutExtension());
-        if (isOnMessageThread()) {
-            patchManager_.recordRecent(rec.uri);
-            updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
-            pushUndoSnapshot("load");
-        }
-        return true;
+        const juce::String label = rec.name.isNotEmpty() ? rec.name : rec.sourceFile.getFileNameWithoutExtension();
+        return loadSingleDumpRecord(dumps[0].data.data(), rec, label, true);
     }
     if (rec.bankIndex >= 0 && rec.bankIndex <= 8) {
         selectBankAndProgram(rec.bankIndex, rec.slotIndex, true);
