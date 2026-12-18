@@ -19,7 +19,11 @@ inline float catmullRom(float y0, float y1, float y2, float y3, float t) {
                    (-y0 + 3.0f * y1 - 3.0f * y2 + y3) * t3);
 }
 
-inline int32_t floatToInt24(float s) {
+inline float sanitizeExtInput(float s) noexcept {
+    return std::isfinite(s) ? std::clamp(s, -1.0f, 1.0f) : 0.0f;
+}
+
+inline int32_t floatToInt24(float s) noexcept {
     if (!std::isfinite(s))
         return 0;
     const float clamped = std::clamp(s, -1.0f, 0.99999988f);
@@ -273,7 +277,40 @@ void VirusClassicBoard::reset(bool preserveNvram) {
     hdi08Touched_ = false;
     std::memset(hist_, 0, sizeof(hist_));
     std::memset(reconState_, 0, sizeof(reconState_));
+    std::memset(inAaState_, 0, sizeof(inAaState_));
+    std::memset(extInPrev_, 0, sizeof(extInPrev_));
     booted_ = false;
+}
+
+void VirusClassicBoard::designButterworthLpf(double fc, double sampleRate, BiquadCoeff* out, int stages) noexcept {
+    constexpr double kPi = 3.14159265358979323846;
+    const double order = 2.0 * static_cast<double>(stages);
+    const double w0 = 2.0 * kPi * fc / sampleRate;
+    const double cw = std::cos(w0);
+    const double sw = std::sin(w0);
+    for (int s = 0; s < stages; ++s) {
+        const double q = 1.0 / (2.0 * std::cos((2.0 * static_cast<double>(s) + 1.0) * kPi / (2.0 * order)));
+        const double alpha = sw / (2.0 * q);
+        const double invA0 = 1.0 / (1.0 + alpha);
+        out[s].b0 = static_cast<float>(0.5 * (1.0 - cw) * invA0);
+        out[s].b1 = static_cast<float>((1.0 - cw) * invA0);
+        out[s].b2 = out[s].b0;
+        out[s].a1 = static_cast<float>(-2.0 * cw * invA0);
+        out[s].a2 = static_cast<float>((1.0 - alpha) * invA0);
+    }
+}
+
+float VirusClassicBoard::applyBiquadCascade(float x, const BiquadCoeff* coeff, BiquadState* state, int stages) noexcept {
+    float v = x;
+    for (int s = 0; s < stages; ++s) {
+        const auto& cf = coeff[s];
+        auto& st = state[s];
+        const float y = cf.b0 * v + st.z1;
+        st.z1 = flushDenormal(cf.b1 * v - cf.a1 * y + st.z2);
+        st.z2 = flushDenormal(cf.b2 * v - cf.a2 * y);
+        v = y;
+    }
+    return v;
 }
 
 void VirusClassicBoard::setHostSampleRate(double sampleRate) {
@@ -281,24 +318,16 @@ void VirusClassicBoard::setHostSampleRate(double sampleRate) {
     resampleStep_ = kNativeSampleRate / hostSampleRate_;
     unityRate_ = (std::abs(hostSampleRate_ - kNativeSampleRate) <= 1.0);
     reconEnabled_ = (hostSampleRate_ < kNativeSampleRate - 1.0);
+    inAaEnabled_ = (hostSampleRate_ > kNativeSampleRate + 1.0);
     std::memset(reconState_, 0, sizeof(reconState_));
+    std::memset(inAaState_, 0, sizeof(inAaState_));
+    std::memset(extInPrev_, 0, sizeof(extInPrev_));
     if (reconEnabled_) {
-        constexpr double kPi = 3.14159265358979323846;
-        constexpr double kQ[2] = { 0.5411961001461970, 1.3065629648763766 }; // 4th-order Butterworth
         const double fc = std::clamp(0.45 * hostSampleRate_, 1000.0, 0.48 * kNativeSampleRate);
-        const double w0 = 2.0 * kPi * fc / kNativeSampleRate;
-        const double cw = std::cos(w0);
-        const double sw = std::sin(w0);
-        for (int s = 0; s < 2; ++s) {
-            const double alpha = sw / (2.0 * kQ[s]);
-            const double invA0 = 1.0 / (1.0 + alpha);
-            reconCoeff_[s].b0 = static_cast<float>(0.5 * (1.0 - cw) * invA0);
-            reconCoeff_[s].b1 = static_cast<float>((1.0 - cw) * invA0);
-            reconCoeff_[s].b2 = reconCoeff_[s].b0;
-            reconCoeff_[s].a1 = static_cast<float>(-2.0 * cw * invA0);
-            reconCoeff_[s].a2 = static_cast<float>((1.0 - alpha) * invA0);
-        }
+        designButterworthLpf(fc, kNativeSampleRate, reconCoeff_, kReconStages);
     }
+    if (inAaEnabled_)
+        designButterworthLpf(0.45 * kNativeSampleRate, hostSampleRate_, inAaCoeff_, kInAaStages);
 }
 
 void VirusClassicBoard::setPotRaw(int potIdx, uint8_t value0to255) {
@@ -471,33 +500,40 @@ void VirusClassicBoard::renderHostBlock(float* out1L, float* out1R,
     }
 
     const bool doRecon = reconEnabled_;
+    const bool doInAa = inAaEnabled_;
+    const double invStep = 1.0 / resampleStep_;
     for (int i = 0; i < numSamples; ++i) {
-        const int32_t inL = extInL ? floatToInt24(extInL[i]) : 0;
-        const int32_t inR = extInR ? floatToInt24(extInR[i]) : 0;
+        const float rawL = extInL ? sanitizeExtInput(extInL[i]) : 0.0f;
+        const float rawR = extInR ? sanitizeExtInput(extInR[i]) : 0.0f;
+        const float filtL = (doInAa && extInL)
+            ? applyBiquadCascade(rawL, inAaCoeff_, inAaState_[0], kInAaStages)
+            : rawL;
+        const float filtR = (doInAa && extInR)
+            ? applyBiquadCascade(rawR, inAaCoeff_, inAaState_[1], kInAaStages)
+            : rawR;
 
         resamplePhase_ += resampleStep_;
         while (resamplePhase_ >= 1.0) {
             resamplePhase_ -= 1.0;
+            const float alpha = doInAa
+                ? std::clamp(static_cast<float>(resamplePhase_ * invStep), 0.0f, 1.0f)
+                : 0.0f;
+            const int32_t inL = floatToInt24(doInAa ? (filtL + alpha * (extInPrev_[0] - filtL)) : filtL);
+            const int32_t inR = floatToInt24(doInAa ? (filtR + alpha * (extInPrev_[1] - filtR)) : filtR);
             float frame[6]{};
             stepOneNativeFrame(inL, inR, frame);
             for (int c = 0; c < 6; ++c) {
-                float v = frame[c];
-                if (doRecon) {
-                    for (int s = 0; s < 2; ++s) {
-                        const auto& cf = reconCoeff_[s];
-                        auto& st = reconState_[c][s];
-                        const float y = cf.b0 * v + st.z1;
-                        st.z1 = flushDenormal(cf.b1 * v - cf.a1 * y + st.z2);
-                        st.z2 = flushDenormal(cf.b2 * v - cf.a2 * y);
-                        v = y;
-                    }
-                }
+                const float v = doRecon
+                    ? applyBiquadCascade(frame[c], reconCoeff_, reconState_[c], kReconStages)
+                    : frame[c];
                 hist_[c][0] = hist_[c][1];
                 hist_[c][1] = hist_[c][2];
                 hist_[c][2] = hist_[c][3];
                 hist_[c][3] = flushDenormal(v);
             }
         }
+        extInPrev_[0] = filtL;
+        extInPrev_[1] = filtR;
 
         const float frac = static_cast<float>(resamplePhase_);
         if (out1L) out1L[i] = flushDenormal(catmullRom(hist_[0][0], hist_[0][1], hist_[0][2], hist_[0][3], frac));
@@ -577,6 +613,8 @@ void VirusClassicBoard::copyStateFrom(const VirusClassicBoard& src) {
     mcuOvershoot_ = src.mcuOvershoot_;
     std::memcpy(hist_, src.hist_, sizeof(hist_));
     std::memcpy(reconState_, src.reconState_, sizeof(reconState_));
+    std::memcpy(inAaState_, src.inAaState_, sizeof(inAaState_));
+    std::memcpy(extInPrev_, src.extInPrev_, sizeof(extInPrev_));
     booted_ = src.booted_;
     pots_ = src.pots_;
     switchRows_ = src.switchRows_;

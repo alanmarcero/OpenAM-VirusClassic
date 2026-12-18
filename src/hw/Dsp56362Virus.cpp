@@ -438,12 +438,12 @@ void Dsp56362Virus::advanceTimersBy(uint32_t dspCycles) {
             t.tcr = (cur + step) & kMask24;
             rem -= step;
             if (t.tcr == t.tcpr) {
-                t.tcsr |= (1u << 20); // TCF
+                t.tcsr |= (1u << 21); // TCF
                 if (t.tcsr & (1u << 2))
                     t.cmpIrqPending = true;
             }
             if (t.tcr == 0) {
-                t.tcsr |= (1u << 21); // TOF
+                t.tcsr |= (1u << 20); // TOF
                 if (t.tcsr & (1u << 1))
                     t.ovfIrqPending = true;
                 if (t.tcsr & (1u << 9))
@@ -702,9 +702,9 @@ VC_COLD_ABI void Dsp56362Virus::writePeriph(uint32_t addr, uint32_t val) {
         t.tcsr = (val & ~0x300000u) | status;
         if (!wasEnabled && (t.tcsr & 0x01u))
             t.tcr = t.tlr;
-        if ((t.tcsr & 0x05u) != 0x05u || (t.tcsr & (1u << 20)) == 0u)
+        if ((t.tcsr & 0x05u) != 0x05u || (t.tcsr & (1u << 21)) == 0u)
             t.cmpIrqPending = false;
-        if ((t.tcsr & 0x03u) != 0x03u || (t.tcsr & (1u << 21)) == 0u)
+        if ((t.tcsr & 0x03u) != 0x03u || (t.tcsr & (1u << 20)) == 0u)
             t.ovfIrqPending = false;
         return;
     }
