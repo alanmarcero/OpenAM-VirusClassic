@@ -314,7 +314,7 @@ VirusClassicPanel::VirusClassicPanel(OpenAMVirusClassicProcessor& processor, Cal
     randomBtn_.setTooltip("Randomize patch parameters (locked parameters stay preserved)");
     randomBtn_.onClick = [this]() { processor_.triggerRandomSound(); };
     addChildComponent(randomBtn_);
-    initBtn_.setTooltip("Load A127 - START - initial patch");
+    initBtn_.setTooltip("Load C127 - START - initial patch");
     initBtn_.onClick = [this]() { processor_.triggerInitSound(); };
     addChildComponent(initBtn_);
 

@@ -24,7 +24,7 @@ This directory contains original and translated Access Virus Classic (OS 4.90) S
 
 - `Alan_M_VirusTI_ClassicSubset_63.syx` overlaps all **51** `vc_clean` Virus TI patches in slots `0..50` of `Alan_M_VirusClassic_Bank_A.syx` (identical 256-byte payloads); only the 12 `non_vc_clean` patches are unique to the 63-slot bank. Enable **Hide Dups** in the Patch Browser to collapse duplicates when viewing **All Banks**.
 - Clicking a bundled preset loads its raw OS 4.90 Single Dump into the live Single edit buffer (`bank=0`, `program=0x40`) without overwriting RAM Bank A or Bank B. Both `.syx` files can also be imported directly into RAM Bank A via the plugin's SysEx import menu or hardware MIDI tools.
-- Cold-boot remains on `A000 AutoBendBC`. Keep these raw `.syx` files as the source of truth.
+- On fresh boot, RAM Bank A is seeded with `Alan M Bank A` and the plugin opens on `A000 BA Air4Lfe` (factory Bank A remains intact in immutable ROM Bank C starting at `C000 AutoBendBC`, and factory Multis referencing RAM A are remapped to ROM Bank C; RAM Bank B is untouched, and restoring the bundled ROM resets RAM A to factory `AutoBendBC`). Keep these raw `.syx` files as the source of truth.
 
 ## Authorship & Licensing
 
