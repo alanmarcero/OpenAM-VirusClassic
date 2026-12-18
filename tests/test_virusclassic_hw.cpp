@@ -26,6 +26,23 @@ void check(bool cond, const std::string& msg) {
     std::cout << "[PASS] " << msg << "\n";
 }
 
+double measureDftMag(const std::vector<float>& buf, int s0, int s1, double sr, double freqHz) {
+    const int n = s1 - s0;
+    if (n < 256 || s0 < 0 || s1 > static_cast<int>(buf.size()))
+        return 0.0;
+    constexpr double kTwoPi = 6.283185307179586476925286766559;
+    double re = 0.0, im = 0.0;
+    const double w = kTwoPi * freqHz / sr;
+    const double invN = kTwoPi / double(n - 1);
+    for (int i = 0; i < n; ++i) {
+        const double win = 0.5 * (1.0 - std::cos(invN * i));
+        const double x = double(buf[static_cast<size_t>(s0 + i)]) * win;
+        re += x * std::cos(w * i);
+        im -= x * std::sin(w * i);
+    }
+    return 2.0 * std::hypot(re, im) / (double(n) * 0.5);
+}
+
 double measureDftPeakHz(const std::vector<float>& buf, int s0, int s1, double sr, double targetHz) {
     const int n = s1 - s0;
     if (n < 256 || s0 < 0 || s1 > static_cast<int>(buf.size()))
@@ -268,8 +285,45 @@ void testSiliconPrimitives() {
         d.timers[0].tcpr = 10u;
         d.halted = true;
         d.runInstructions(100);
-        check(d.timers[0].tcr == 50u && (d.timers[0].tcsr & (1u << 20)) != 0u,
+        check(d.timers[0].tcr == 50u && (d.timers[0].tcsr & (1u << 21)) != 0u,
               "DSP56362 halted timer progresses past compare with TCIE=0");
+
+        // VC-P1-03: DSP56362 Triple Timer TCSR bit 21 (0x200000) is TCF and bit 20 (0x100000) is TOF.
+        bool timerBitsOk = true;
+        for (int ti = 0; ti < 3; ++ti) {
+            const uint32_t base = 0xFFFF8Cu - static_cast<uint32_t>(ti) * 4u;
+            const uint32_t tcprAddr = base + 1u;
+            const uint32_t tlrAddr  = base + 2u;
+            const uint32_t tcsrAddr = base + 3u;
+            d.reset();
+            d.hdi08.booting = false;
+            d.halted = true;
+            d.writeX(tlrAddr, 0xFFFFFCu);
+            d.writeX(tcprAddr, 0xFFFFFEu);
+            d.writeX(tcsrAddr, 0x000007u); // TCIE | TOIE | TE
+            d.runInstructions(4);          // 2 ticks: 0xFFFFFC -> 0xFFFFFE (compare)
+            const uint32_t sCmp = d.readX(tcsrAddr);
+            const auto& t = d.timers[static_cast<size_t>(ti)];
+            timerBitsOk = timerBitsOk &&
+                          (sCmp & 0x200000u) != 0u && (sCmp & 0x100000u) == 0u &&
+                          t.cmpIrqPending && !t.ovfIrqPending;
+            d.runInstructions(4);          // 2 ticks: 0xFFFFFE -> 0x000000 (overflow)
+            const uint32_t sOvf = d.readX(tcsrAddr);
+            timerBitsOk = timerBitsOk &&
+                          (sOvf & 0x200000u) != 0u && (sOvf & 0x100000u) != 0u &&
+                          t.cmpIrqPending && t.ovfIrqPending;
+            d.writeX(tcsrAddr, 0x200007u); // W1C TCF only
+            const uint32_t sClrCmp = d.readX(tcsrAddr);
+            timerBitsOk = timerBitsOk &&
+                          (sClrCmp & 0x200000u) == 0u && (sClrCmp & 0x100000u) != 0u &&
+                          !t.cmpIrqPending && t.ovfIrqPending;
+            d.writeX(tcsrAddr, 0x100007u); // W1C TOF only
+            const uint32_t sClrOvf = d.readX(tcsrAddr);
+            timerBitsOk = timerBitsOk &&
+                          (sClrOvf & 0x200000u) == 0u && (sClrOvf & 0x100000u) == 0u &&
+                          !t.cmpIrqPending && !t.ovfIrqPending;
+        }
+        check(timerBitsOk, "DSP56362 Timer 0/1/2 TCSR uses bit 21 for TCF and bit 20 for TOF with W1C");
 
         // Regression: DO/DOR/REP use 24-bit LC in native mode and 16-bit LC when SR.SC (bit 13) is set.
         auto checkLc = [&](uint32_t w0, uint32_t w1, uint32_t x0Val, bool scMode) {
@@ -851,6 +905,38 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
         sb.renderHostBlock(o1L.data(), o1R.data(), nullptr, nullptr, nullptr, nullptr, inZero.data(), inSine.data(), kN);
         const bool extR = (peakOf(o1R) > 0.1f && peakOf(o1L) < 1e-3f);
         check(extL && extR, "EXT IN routes L->L and R->R without swap");
+
+        // VC-P1-04: EXT IN anti-aliasing LPF suppresses >23,437.5 Hz tones when downsampling.
+        auto measureExtTone = [&](double hostSr, double inHz, double probeHz) {
+            constexpr int kAaN = 4096;
+            sb.runMs(30);
+            sb.setHostSampleRate(hostSr);
+            std::vector<float> aaInL(kAaN), aaInZ(kAaN, 0.0f), aaOutL(kAaN), aaOutR(kAaN);
+            for (int i = 0; i < kAaN; ++i)
+                aaInL[static_cast<size_t>(i)] =
+                    0.5f * static_cast<float>(std::sin(6.283185307179586 * inHz * double(i) / hostSr));
+            sb.renderHostBlock(aaOutL.data(), aaOutR.data(), nullptr, nullptr, nullptr, nullptr,
+                               aaInL.data(), aaInZ.data(), kAaN);
+            return std::pair<double, float>{
+                measureDftMag(aaOutL, kAaN / 2, kAaN, hostSr, probeHz),
+                peakOf(aaOutR)
+            };
+        };
+        const auto [refNative, bleedNative] = measureExtTone(46875.0, 1000.0, 1000.0);
+        const auto [ref96, bleed96] = measureExtTone(96000.0, 1000.0, 1000.0);
+        const auto [alias96, aliasBleed96] = measureExtTone(96000.0, 30000.0, 16875.0);
+        const double atten96Db = 20.0 * std::log10(std::max(1e-9, alias96 / std::max(1e-9, ref96)));
+        const double relGain96Db = 20.0 * std::log10(std::max(1e-9, ref96 / std::max(1e-9, refNative)));
+        check(std::abs(relGain96Db) < 0.25 && bleedNative < 1e-3f && bleed96 < 1e-3f &&
+                  aliasBleed96 < 1e-3f && atten96Db < -30.0,
+              "EXT IN at 96 kHz matches native 1 kHz gain (rel=" + std::to_string(relGain96Db) +
+                  " dB) and suppresses 30 kHz alias at 16,875 Hz (atten=" + std::to_string(atten96Db) + " dB)");
+
+        const auto [ref48, bleed48] = measureExtTone(48000.0, 1000.0, 1000.0);
+        const double relGain48Db = 20.0 * std::log10(std::max(1e-9, ref48 / std::max(1e-9, refNative)));
+        check(std::abs(relGain48Db) < 0.25 && bleed48 < 1e-3f,
+              "EXT IN at 48 kHz matches native 1 kHz gain with stereo separation (rel=" +
+                  std::to_string(relGain48Db) + " dB)");
     }
 
     // Regression: Multi-mode enter/exit (PageC part=0 0x7A=2/0), live Single Dump checksum,

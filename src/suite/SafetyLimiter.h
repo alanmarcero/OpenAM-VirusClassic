@@ -70,6 +70,8 @@ public:
         mode_.store(std::clamp(static_cast<int>(m), 0, 3), std::memory_order_relaxed);
     }
     Mode mode() const noexcept { return static_cast<Mode>(mode_.load(std::memory_order_relaxed)); }
+    // Audio thread only: mode executed by the most recent process() call.
+    Mode lastMode() const noexcept { return prevMode_; }
 
     void setMasterVolumeDb(float db) noexcept
     {

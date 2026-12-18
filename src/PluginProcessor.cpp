@@ -474,6 +474,9 @@ void OpenAMVirusClassicProcessor::prepareToPlay(double sampleRate, int /*samples
         mode = suite::SafetyLimiter::effectiveMode(rt.limiterMode, rt.zeroLatencyMode);
         limiter_.prepare(sr);
         limiter_.setMode(mode);
+        auxDelay_[0].reset();
+        auxDelay_[1].reset();
+        prevAuxDelayLookahead_ = false;
         sampleRate_ = sr;
         dcR_ = static_cast<float>(std::exp(-6.28318530717958647692 * 5.0 / sampleRate_));
         std::memset(dcX_, 0, sizeof(dcX_));
@@ -488,9 +491,12 @@ void OpenAMVirusClassicProcessor::prepareToPlay(double sampleRate, int /*samples
 }
 
 void OpenAMVirusClassicProcessor::reset() {
-    limiter_.reset();
     keyboardState.reset();
     const juce::SpinLock::ScopedLockType guard(boardLock_);
+    limiter_.reset();
+    auxDelay_[0].reset();
+    auxDelay_[1].reset();
+    prevAuxDelayLookahead_ = false;
     std::memset(dcX_, 0, sizeof(dcX_));
     std::memset(dcY_, 0, sizeof(dcY_));
     midiOutFramer_.reset();
@@ -1217,6 +1223,16 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             applyDc(o3R, 5);
         }
         limiter_.process(mL, mR, chunk);
+        const bool lookaheadActive = (limiter_.lastMode() == suite::SafetyLimiter::Mode::Lookahead);
+        if (lookaheadActive) {
+            if (!prevAuxDelayLookahead_) {
+                auxDelay_[0].reset();
+                auxDelay_[1].reset();
+            }
+            if (hasOut2) auxDelay_[0].process(o2L, o2R, chunk);
+            if (hasOut3) auxDelay_[1].process(o3L, o3R, chunk);
+        }
+        prevAuxDelayLookahead_ = lookaheadActive;
 
         // Compute scope and peaks from the unfolded stereo pair before folding mono into mL.
         for (int i = 0; i < chunk; ++i) {

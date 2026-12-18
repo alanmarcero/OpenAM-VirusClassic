@@ -5,11 +5,13 @@
 #include "VirusClassicPresets.h"
 #include "hw/VirusClassicRomLoader.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <set>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -1088,6 +1090,177 @@ void testBundledPresetBanks() {
           "restoreBundledRom() resets RAM Bank A to factory AutoBendBC");
 }
 
+void testLookaheadAuxPdcAndResetRace() {
+    OpenAMVirusClassicProcessor proc;
+    juce::AudioProcessor::BusesLayout layout;
+    layout.inputBuses.add(juce::AudioChannelSet::stereo());
+    layout.outputBuses.add(juce::AudioChannelSet::stereo());
+    layout.outputBuses.add(juce::AudioChannelSet::stereo());
+    layout.outputBuses.add(juce::AudioChannelSet::stereo());
+    check(proc.setBusesLayout(layout), "Multi-out 3xStereo + EXT IN stereo layout supported");
+
+    auto setMode = [&](suite::SafetyLimiter::Mode mode, bool zeroLatency = false) {
+        auto s = proc.getExtendedSettings();
+        s.rt.limiterMode = static_cast<int>(mode);
+        s.rt.zeroLatencyMode = zeroLatency;
+        s.rt.midiOutEnabled = false;
+        proc.applyExtendedSettings(s);
+    };
+
+    setMode(suite::SafetyLimiter::Mode::Lookahead, false);
+    proc.prepareToPlay(46875.0, 256);
+    check(proc.getLatencySamples() == suite::SafetyLimiter::kLookaheadSamples,
+          "Lookahead mode reports 64 samples latency");
+
+    auto sendMidi = [&](const juce::MidiBuffer& midiIn, int settleBlocks = 6) {
+        juce::AudioBuffer<float> buf(6, 256);
+        buf.clear();
+        juce::MidiBuffer m(midiIn);
+        proc.processBlock(buf, m);
+        for (int b = 0; b < settleBlocks; ++b) {
+            buf.clear();
+            m.clear();
+            proc.processBlock(buf, m);
+        }
+    };
+    auto sendSyx = [&](uint8_t page, uint8_t part, uint8_t idx, uint8_t val, int settleBlocks = 6) {
+        const uint8_t syx[11] = { 0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, page, part, idx, val, 0xF7u };
+        juce::MidiBuffer m;
+        m.addEvent(syx, 11, 0);
+        sendMidi(m, settleBlocks);
+    };
+
+    setMode(suite::SafetyLimiter::Mode::Off, false);
+    check(proc.getLatencySamples() == 0, "Off mode reports 0 samples latency");
+
+    {
+        juce::MidiBuffer initMidi;
+        initMidi.addEvent(juce::MidiMessage::controllerEvent(1, 0x20, 0x02), 0);
+        initMidi.addEvent(juce::MidiMessage::programChange(1, 127), 0); // ROM C127 - START -
+        sendMidi(initMidi, 36);
+
+        juce::MidiBuffer dryMidi;
+        const int dryPairs[][2] = {
+            { 112, 0 }, { 113, 0 }, { 33, 0 }, { 34, 0 }, { 105, 0 },
+            { 40, 127 }, { 10, 64 }, { 101, 3 }, { 102, 1 }
+        };
+        for (const auto& kv : dryPairs)
+            dryMidi.addEvent(juce::MidiMessage::controllerEvent(1, kv[0], kv[1]), 0);
+        sendMidi(dryMidi, 24);
+    }
+    sendSyx(0x71u, 0x40u, 58u, 127u, 8); // SecondOut Balance = 127
+
+    auto measureImpulseOffset = [&](uint8_t outSel, int chOffset, suite::SafetyLimiter::Mode mode) {
+        setMode(mode, false);
+        sendSyx(0x72u, 0x00u, 45u, outSel, 8);
+        proc.reset();
+        juce::AudioBuffer<float> buf(6, 512);
+        buf.clear();
+        buf.setSample(0, 0, 0.5f);
+        buf.setSample(1, 0, 0.5f);
+        juce::MidiBuffer m;
+        proc.processBlock(buf, m);
+        int bestIdx = -1;
+        float bestAbs = 0.0f;
+        for (int i = 0; i < buf.getNumSamples(); ++i) {
+            const float v = std::abs(buf.getSample(chOffset, i));
+            if (v > bestAbs) {
+                bestAbs = v;
+                bestIdx = i;
+            }
+        }
+        return std::pair<int, float>{ bestIdx, bestAbs };
+    };
+
+    const auto [o1Off, o1OffPk] = measureImpulseOffset(0u, 0, suite::SafetyLimiter::Mode::Off);
+    const auto [o1Look, o1LookPk] = measureImpulseOffset(0u, 0, suite::SafetyLimiter::Mode::Lookahead);
+    const auto [o2Off, o2OffPk] = measureImpulseOffset(5u, 2, suite::SafetyLimiter::Mode::Off);
+    const auto [o2Look, o2LookPk] = measureImpulseOffset(5u, 2, suite::SafetyLimiter::Mode::Lookahead);
+    const auto [o3Off, o3OffPk] = measureImpulseOffset(8u, 4, suite::SafetyLimiter::Mode::Off);
+    const auto [o3Look, o3LookPk] = measureImpulseOffset(8u, 4, suite::SafetyLimiter::Mode::Lookahead);
+    std::printf("[INFO] PDC impulses: O1=%d(%.4f)->%d(%.4f) O2=%d(%.4f)->%d(%.4f) O3=%d(%.4f)->%d(%.4f)\n",
+                o1Off, o1OffPk, o1Look, o1LookPk,
+                o2Off, o2OffPk, o2Look, o2LookPk,
+                o3Off, o3OffPk, o3Look, o3LookPk);
+    check(o1OffPk > 0.05f && o1LookPk > 0.05f && (o1Look - o1Off) == 64,
+          "OUT 1 Lookahead delays impulse by exactly 64 samples");
+    check(o2OffPk > 0.05f && o2LookPk > 0.05f && (o2Look - o2Off) == 64,
+          "OUT 2 Lookahead delays impulse by exactly 64 samples");
+    check(o3OffPk > 0.05f && o3LookPk > 0.05f && (o3Look - o3Off) == 64,
+          "OUT 3 Lookahead delays impulse by exactly 64 samples");
+
+    auto first64Silent = [&](const juce::AudioBuffer<float>& buf) {
+        for (int ch = 0; ch < 6; ++ch) {
+            for (int i = 0; i < 64; ++i) {
+                if (std::abs(buf.getSample(ch, i)) > 1e-6f)
+                    return false;
+            }
+        }
+        return true;
+    };
+
+    // Populate OUT 2 ring, toggle Off -> Lookahead, verify zero stale audio in first 64 samples.
+    setMode(suite::SafetyLimiter::Mode::Lookahead, false);
+    sendSyx(0x72u, 0x00u, 45u, 5u, 6);
+    juce::AudioBuffer<float> io(6, 256);
+    juce::MidiBuffer m;
+    for (int i = 0; i < 256; ++i) {
+        io.setSample(0, i, 0.5f);
+        io.setSample(1, i, 0.5f);
+    }
+    proc.processBlock(io, m);
+    setMode(suite::SafetyLimiter::Mode::Off, false);
+    io.clear();
+    m.clear();
+    proc.processBlock(io, m);
+    setMode(suite::SafetyLimiter::Mode::Lookahead, false);
+    io.clear();
+    m.clear();
+    proc.processBlock(io, m);
+    check(first64Silent(io), "Off -> Lookahead transition clears aux delay rings (0 stale samples)");
+
+    // Populate OUT 3 ring, call reset(), verify first 64 samples are silent across OUT 1/2/3.
+    sendSyx(0x72u, 0x00u, 45u, 8u, 6);
+    for (int i = 0; i < 256; ++i) {
+        io.setSample(0, i, 0.5f);
+        io.setSample(1, i, 0.5f);
+    }
+    m.clear();
+    proc.processBlock(io, m);
+    proc.reset();
+    io.clear();
+    m.clear();
+    proc.processBlock(io, m);
+    check(first64Silent(io), "reset() clears Lookahead limiter and aux delay rings cleanly");
+
+    // VC-P1-02: Exercise concurrent reset() and processBlock() under Lookahead mode.
+    setMode(suite::SafetyLimiter::Mode::Lookahead, false);
+    std::atomic<bool> stopReset{ false };
+    std::thread resetThread([&] {
+        for (int i = 0; i < 80 && !stopReset.load(std::memory_order_relaxed); ++i)
+            proc.reset();
+    });
+    bool allFinite = true;
+    juce::AudioBuffer<float> raceBuf(6, 64);
+    for (int i = 0; i < 160; ++i) {
+        raceBuf.clear();
+        m.clear();
+        proc.processBlock(raceBuf, m);
+        for (int ch = 0; ch < 6 && allFinite; ++ch) {
+            for (int s = 0; s < 64; ++s) {
+                if (!std::isfinite(raceBuf.getSample(ch, s))) {
+                    allFinite = false;
+                    break;
+                }
+            }
+        }
+    }
+    stopReset.store(true, std::memory_order_relaxed);
+    resetThread.join();
+    check(allFinite && proc.getLatencySamples() == 64,
+          "Concurrent reset() + processBlock() in Lookahead mode completes cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -1099,6 +1272,7 @@ int main() {
     testOs490ParamsDeepEditAndUserBanks();
     testReviewFixups();
     testBundledPresetBanks();
+    testLookaheadAuxPdcAndResetRace();
     std::printf("test_virusclassic_ui: %d checks, %d failures (%s)\n",
                 gChecks, gFails, gFails == 0 ? "PASS" : "FAIL");
     return gFails == 0 ? 0 : 1;

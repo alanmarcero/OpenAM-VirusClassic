@@ -139,16 +139,24 @@ private:
     uint32_t mcuOvershoot_ = 0;
 
     // 4-point history per channel for zero-alloc Catmull-Rom cubic resampling
-    // plus 4-pole cascaded Butterworth anti-aliasing filter when downsampling.
+    // plus cascaded Butterworth LPFs for output reconstruction and EXT IN anti-aliasing.
     struct BiquadCoeff {
         float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
     };
     struct BiquadState {
         float z1 = 0.0f, z2 = 0.0f;
     };
-    BiquadCoeff reconCoeff_[2]{};
-    BiquadState reconState_[6][2]{};
+    static constexpr int kReconStages = 2; // 4th-order Butterworth output reconstruction LPF
+    static constexpr int kInAaStages  = 4; // 8th-order Butterworth EXT IN anti-aliasing LPF
+    static void designButterworthLpf(double fc, double sampleRate, BiquadCoeff* out, int stages) noexcept;
+    static float applyBiquadCascade(float x, const BiquadCoeff* coeff, BiquadState* state, int stages) noexcept;
+    BiquadCoeff reconCoeff_[kReconStages]{};
+    BiquadState reconState_[6][kReconStages]{};
+    BiquadCoeff inAaCoeff_[kInAaStages]{};
+    BiquadState inAaState_[2][kInAaStages]{};
+    float extInPrev_[2]{};
     bool reconEnabled_ = false;
+    bool inAaEnabled_ = false;
     bool unityRate_ = false;
     float hist_[6][4]{};
     bool booted_ = false;

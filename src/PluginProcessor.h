@@ -334,6 +334,33 @@ private:
     float dcR_ = 0.999345f;
     float dcX_[6]{};
     float dcY_[6]{};
+    struct AuxDelayLine {
+        std::array<float, suite::SafetyLimiter::kRingSize> l{};
+        std::array<float, suite::SafetyLimiter::kRingSize> r{};
+        int pos = 0;
+
+        void reset() noexcept {
+            l.fill(0.0f);
+            r.fill(0.0f);
+            pos = 0;
+        }
+
+        void process(float* left, float* right, int numSamples) noexcept {
+            constexpr int kDelay = suite::SafetyLimiter::kLookaheadSamples;
+            constexpr int kSize = suite::SafetyLimiter::kRingSize;
+            constexpr int kMask = suite::SafetyLimiter::kRingMask;
+            for (int i = 0; i < numSamples; ++i) {
+                l[static_cast<size_t>(pos)] = left[i];
+                r[static_cast<size_t>(pos)] = right[i];
+                const int readPos = (pos + kSize - kDelay) & kMask;
+                left[i] = l[static_cast<size_t>(readPos)];
+                right[i] = r[static_cast<size_t>(readPos)];
+                pos = (pos + 1) & kMask;
+            }
+        }
+    };
+    std::array<AuxDelayLine, 2> auxDelay_{};
+    bool prevAuxDelayLookahead_ = false;
     std::array<uint64_t, 16> activeNotesChLo_{};
     std::array<uint64_t, 16> activeNotesChHi_{};
     int telemetryDecim_ = 0;
