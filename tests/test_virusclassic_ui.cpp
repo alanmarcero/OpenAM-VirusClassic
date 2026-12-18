@@ -763,7 +763,7 @@ void testReviewFixups() {
         : std::vector<virusclassic::ParsedSingleDump>{};
     check(okA && parsedA.size() == 128u && parsedA[0].bank == 1u && parsedA[0].program == 0u &&
               parsedA[127].bank == 1u && parsedA[127].program == 127u &&
-              virusclassic::extractSingleName(parsedA[0].data.data()) == "AutoBendBC",
+              virusclassic::extractSingleName(parsedA[0].data.data()) == "BA Air4Lfe",
           "exportPatchPackZip exports 128 valid Single dumps for Bank A");
 
     proc.selectBankAndProgram(1, 0, false);
@@ -787,7 +787,8 @@ void testReviewFixups() {
         ? virusclassic::parseSingleDumpsWithAddressFromSysex(
               static_cast<const uint8_t*>(bankCBytes.getData()), bankCBytes.getSize())
         : std::vector<virusclassic::ParsedSingleDump>{};
-    check(okC && parsedC.size() == 128u && parsedC[0].bank == 3u && parsedC[127].bank == 3u,
+    check(okC && parsedC.size() == 128u && parsedC[0].bank == 3u && parsedC[127].bank == 3u &&
+              virusclassic::extractSingleName(parsedC[0].data.data()) == "AutoBendBC",
           "exportPatchPackZip exports 128 valid Single dumps for ROM Bank C");
 
     proc.selectBankAndProgram(8, 0, false);
@@ -796,6 +797,7 @@ void testReviewFixups() {
     const bool okM = proc.exportPatchPackZip(multiZip) &&
                      readSingleZipEntry(multiZip, "OpenAM-VirusClassic-MultiBank.syx", multiBytes);
     bool allMultiFramesValid = okM;
+    bool allMultiRefsRomC = okM;
     if (okM) {
         const auto* raw = static_cast<const uint8_t*>(multiBytes.getData());
         for (int p = 0; p < 128; ++p) {
@@ -808,11 +810,15 @@ void testReviewFixups() {
                 allMultiFramesValid = false;
                 break;
             }
+            for (size_t part = 0; part < 16u; ++part) {
+                if (f[9u + 32u + part] != 2u)
+                    allMultiRefsRomC = false;
+            }
         }
     }
-    check(allMultiFramesValid &&
+    check(allMultiFramesValid && allMultiRefsRomC &&
               virusclassic::extractMultiName(static_cast<const uint8_t*>(multiBytes.getData()) + 9u) == "Sequencer",
-          "exportPatchPackZip exports 128 valid Multi dumps (cmd 0x11) in Multi mode");
+          "exportPatchPackZip exports 128 valid Multi dumps (cmd 0x11) remapped to ROM Bank C");
 
     check(!proc.exportPatchPackZip(juce::File()), "exportPatchPackZip rejects empty file");
     check(!proc.exportPatchPackZip(tmpDir), "exportPatchPackZip rejects directory target");
@@ -964,8 +970,17 @@ void testBundledPresetBanks() {
 
     OpenAMVirusClassicProcessor proc;
     proc.prepareToPlay(48000.0, 128);
-    check(proc.getCurrentPatchLabel() == "[A000] AutoBendBC" && proc.getCurrentProgram() == 0,
-          "Cold-boot remains on A000 AutoBendBC with bundled banks present");
+    check(proc.getCurrentPatchLabel() == "[A000] BA Air4Lfe" && proc.getCurrentProgram() == 0,
+          "Cold-boot opens on A000 BA Air4Lfe with RAM Bank A seeded");
+    std::array<uint8_t, 256> bootEb{};
+    proc.captureCurrentEditBufferForTest(bootEb.data());
+    const auto bootSnap = proc.captureUiSnapshot(true);
+    // OS 4.90 clears reserved/controller bytes 1..4 when loading a Single from RAM into the edit buffer.
+    check(!dumpsA.empty() && bootEb[0] == dumpsA[0].data[0] &&
+              std::memcmp(bootEb.data() + 5u, dumpsA[0].data.data() + 5u, 251u) == 0 &&
+              (juce::String(bootSnap.lcdLine0).contains("BA Air4Lfe") ||
+               juce::String(bootSnap.lcdLine1).contains("BA Air4Lfe")),
+          "Cold-boot live edit buffer and LCD match A000 BA Air4Lfe");
 
     const auto banks = proc.patchManager().banks();
     const bool featuredOk = banks.size() >= 11u &&
@@ -979,8 +994,13 @@ void testBundledPresetBanks() {
         return;
 
     check(banks[0].patches[0].name == "000 BA Air4Lfe" && banks[0].patches[0].nativeCategory == "Bass" &&
-              banks[1].patches[62].name == "062 PLK Trumpt" && banks[1].patches[62].nativeCategory == "Pluck",
-          "Bundled bank patch names and B[123] categories parse via shared helpers");
+              banks[1].patches[62].name == "062 PLK Trumpt" && banks[1].patches[62].nativeCategory == "Pluck" &&
+              banks[2].patches[0].contentHash == banks[0].patches[0].contentHash &&
+              banks[3].patches[0].name == "B000 AndromdaHS" &&
+              banks[4].id == "Bank C (ROM)" && banks[4].patches.size() == 128u &&
+              banks[4].patches[0].name == "C000 AutoBendBC" &&
+              banks[4].patches[127].name == "C127 - START -",
+          "Bundled banks seed RAM A while keeping RAM B and ROM Bank C (C000 AutoBendBC) intact");
 
     for (size_t i = 0; i < 2u; ++i) {
         const auto& id = banks[i].id;
@@ -1030,6 +1050,42 @@ void testBundledPresetBanks() {
     outOfRange.bankIndex = -1;
     outOfRange.slotIndex = 999;
     check(!proc.loadPatchRecord(outOfRange), "loadPatchRecord rejects out-of-range bundled slot");
+
+    OpenAMVirusClassicProcessor nav;
+    nav.prepareToPlay(48000.0, 128);
+    nav.stepProgram(+1);
+    check(nav.getCurrentProgram() == 1 && nav.getCurrentPatchLabel() == "[A001] BA BigStuf",
+          "stepProgram(+1) from cold boot advances to [A001] BA BigStuf");
+    nav.triggerInitSound();
+    nav.forceRenderBoardMs(150);
+    std::array<uint8_t, 256> initEb{};
+    nav.captureCurrentEditBufferForTest(initEb.data());
+    check(nav.captureUiSnapshot(true).currentBank == 2 && nav.getCurrentProgram() == 127 &&
+              nav.getCurrentPatchLabel() == "[C127] - START -" &&
+              virusclassic::extractSingleName(initEb.data()) == "- START -" &&
+              nav.getStatusToast() == "Loaded C127 - START -",
+          "triggerInitSound() loads C127 - START - from ROM Bank C");
+    check(nav.loadPatchRecord(banks[0].patches[0]) && nav.captureUiSnapshot(true).currentBank == 0,
+          "loadPatchRecord on bundled_alan_m_bank_a resets currentBank to Bank A");
+
+    nav.selectBankAndProgram(2, 5, false);
+    const juce::String savedLabel = nav.getCurrentPatchLabel();
+    juce::MemoryBlock savedState;
+    nav.getStateInformation(savedState);
+    OpenAMVirusClassicProcessor restored;
+    restored.prepareToPlay(48000.0, 128);
+    check(restored.getCurrentPatchLabel() == "[A000] BA Air4Lfe",
+          "Fresh instance starts on [A000] BA Air4Lfe before setStateInformation");
+    restored.setStateInformation(savedState.getData(), static_cast<int>(savedState.getSize()));
+    restored.forceRenderBoardMs(150);
+    std::array<uint8_t, 256> restoredEb{};
+    restored.captureCurrentEditBufferForTest(restoredEb.data());
+    check(restored.captureUiSnapshot(true).currentBank == 2 && restored.getCurrentProgram() == 5 &&
+              restored.getCurrentPatchLabel() == savedLabel &&
+              ("[C005] " + virusclassic::extractSingleName(restoredEb.data())) == savedLabel,
+          "setStateInformation() cleanly overrides cold-boot default with saved state");
+    check(nav.restoreBundledRom() && nav.getCurrentPatchLabel() == "[A000] AutoBendBC",
+          "restoreBundledRom() resets RAM Bank A to factory AutoBendBC");
 }
 
 } // namespace

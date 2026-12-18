@@ -273,6 +273,55 @@ const std::array<uint8_t, 256>* findBundledPresetPatch(const juce::String& bankI
     return nullptr;
 }
 
+const virusclassic::VirusClassicBoard& defaultBootedBoard() {
+    static const virusclassic::VirusClassicBoard kBoard = [] {
+        virusclassic::VirusClassicBoard b;
+        b.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+        const auto& bankA = bundledPresetBanks()[0];
+        if (!b.rom.valid || !b.isBooted() || bankA.patches.size() != 128u)
+            return b;
+
+        for (int i = 0; i < 128; ++i)
+            b.writePresetBytes(0, i, bankA.patches[static_cast<size_t>(i)].data());
+
+        if (b.nvram.size() >= 0x10000u) {
+            // Remap factory Multi part bank refs from RAM A (0) to identical ROM C (2).
+            for (size_t m = 0; m < 128u; ++m) {
+                uint8_t* bankRefs = b.nvram.data() + 0x08000u + m * 256u + 32u;
+                for (size_t part = 0; part < 16u; ++part) {
+                    if (bankRefs[part] == 0u)
+                        bankRefs[part] = 2u;
+                }
+            }
+        }
+
+        // Bounce A001 -> A000 so OS 4.90 does not skip a same-slot PC after seeding RAM A.
+        b.setTurboMidi(true);
+        static constexpr uint8_t kSelA001[5] = { 0xB0u, 0x20u, 0x00u, 0xC0u, 0x01u };
+        static constexpr uint8_t kSelA000[5] = { 0xB0u, 0x20u, 0x00u, 0xC0u, 0x00u };
+        uint8_t eb[256]{};
+        b.pushMidiMessage(kSelA001, sizeof(kSelA001));
+        for (int waited = 0; waited < 100; waited += 10) {
+            b.runMs(10);
+            if (b.readEditBuffer(eb) &&
+                std::memcmp(eb + 240u, bankA.patches[1].data() + 240u, 10u) == 0)
+                break;
+        }
+        b.pushMidiMessage(kSelA000, sizeof(kSelA000));
+        for (int waited = 0; waited < 250; waited += 10) {
+            b.runMs(10);
+            if (b.readEditBuffer(eb) &&
+                std::memcmp(eb + 240u, bankA.patches[0].data() + 240u, 10u) == 0) {
+                b.runMs(40); // Let OS 4.90 finish DSP upload and LCD refresh.
+                break;
+            }
+        }
+        b.setTurboMidi(false); // Restore bundledBootedTemplate() default.
+        return b;
+    }();
+    return kBoard;
+}
+
 } // namespace
 
 OpenAMVirusClassicProcessor::ScopedParamSync::ScopedParamSync(OpenAMVirusClassicProcessor& owner, uint8_t mode)
@@ -351,7 +400,7 @@ OpenAMVirusClassicProcessor::OpenAMVirusClassicProcessor()
     midiOutWasEnabled_ = extSettings_.rt.midiOutEnabled;
 
     // Instant-clone the lazily booted bundled Access Virus Classic OS 4.90 Build 061 template (~0.2 ms).
-    board_->copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+    board_->copyStateFrom(defaultBootedBoard());
     board_->setHostSampleRate(sampleRate_);
     board_->setTurboMidi(extSettings_.rt.turboMidi);
     wireMidiOutCallback(*board_);
@@ -1536,8 +1585,8 @@ void OpenAMVirusClassicProcessor::triggerRandomSound() {
 }
 
 void OpenAMVirusClassicProcessor::triggerInitSound() {
-    selectBankAndProgram(0, 127, true); // A127 = ' - START -'
-    setStatusToast("Loaded A127 - START -");
+    selectBankAndProgram(2, 127, true); // C127 = ' - START -'
+    setStatusToast("Loaded C127 - START -");
 }
 
 void OpenAMVirusClassicProcessor::uiPanic() {
@@ -2219,7 +2268,7 @@ void OpenAMVirusClassicProcessor::rebuildPatchManagerBanksInternal(bool refreshR
 bool OpenAMVirusClassicProcessor::loadSingleDumpRecord(const uint8_t data256[256], const suite::PatchRecord& rec,
                                                        const juce::String& label, bool preserveLocked) {
     const int prevBank = currentBank_.load(std::memory_order_relaxed);
-    const int nextBank = (prevBank == 8) ? 0 : std::clamp(prevBank, 0, 7);
+    const int nextBank = (prevBank == 8 || rec.bankId == "bundled_alan_m_bank_a") ? 0 : std::clamp(prevBank, 0, 7);
     const int nextProg = std::clamp(rec.slotIndex, 0, 127);
     if (!applySingleDumpBytes(data256, preserveLocked))
         return false;
