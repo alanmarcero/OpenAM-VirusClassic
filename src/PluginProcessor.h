@@ -77,6 +77,7 @@ public:
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -411,6 +412,8 @@ private:
 
     mutable juce::SpinLock editBufLock_;
     std::array<uint8_t, 256> savedEditBuffer_{};
+    juce::MidiBuffer deferredMidi_;
+    bool bypassReleased_ = false;
 
     // Declared LAST per LastSessionState lifetime contract (destroyed first via shutdown()).
     suite::LastSessionState lastSession_;

@@ -53,6 +53,7 @@ private:
     std::unique_ptr<juce::TooltipWindow> tooltipWindow_;
     std::array<uint8_t, 256> clipboardPatch_{};
     uint64_t auditionGen_ = 0;
+    bool auditionActive_ = false;
     bool hasClipboardPatch_ = false;
     bool qwertyEnabled_ = false;
     bool suppressingSizeSave_ = false;

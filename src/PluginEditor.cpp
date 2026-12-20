@@ -68,6 +68,12 @@ OpenAMVirusClassicEditor::OpenAMVirusClassicEditor(OpenAMVirusClassicProcessor& 
 
 OpenAMVirusClassicEditor::~OpenAMVirusClassicEditor() {
     juce::PopupMenu::dismissAllActiveMenus();
+    if (auditionActive_) {
+        auditionActive_ = false;
+        processor_.sendUiNoteOff(48, 0);
+        processor_.sendUiNoteOff(55, 0);
+        processor_.sendUiNoteOff(60, 0);
+    }
     panel_.releaseAllPerformanceInputs();
     tooltipWindow_.reset();
     fileChooser_.reset();
@@ -278,13 +284,20 @@ void OpenAMVirusClassicEditor::togglePatchBrowser() {
         };
         cb.onAutoAudition = [this]() {
             const uint64_t gen = ++auditionGen_;
+            if (auditionActive_) {
+                processor_.sendUiNoteOff(48, 0);
+                processor_.sendUiNoteOff(55, 0);
+                processor_.sendUiNoteOff(60, 0);
+            }
             processor_.sendUiNoteOn(48, 96, 0);
             processor_.sendUiNoteOn(55, 92, 0);
             processor_.sendUiNoteOn(60, 96, 0);
+            auditionActive_ = true;
             const juce::Component::SafePointer<OpenAMVirusClassicEditor> safe(this);
             juce::Timer::callAfterDelay(300, [safe, gen]() {
                 if (safe == nullptr || safe->auditionGen_ != gen)
                     return;
+                safe->auditionActive_ = false;
                 safe->processor_.sendUiNoteOff(48, 0);
                 safe->processor_.sendUiNoteOff(55, 0);
                 safe->processor_.sendUiNoteOff(60, 0);
