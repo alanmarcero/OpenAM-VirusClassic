@@ -223,6 +223,38 @@ void maskBytes7Bit(uint8_t* data, size_t count) noexcept {
         data[i] = static_cast<uint8_t>(data[i] & 0x7Fu);
 }
 
+bool readSysexBytesFromFile(const juce::File& file, juce::MemoryBlock& out) {
+    out.reset();
+    if (!file.existsAsFile() || file.isSymbolicLink() || file.getSize() < 267 || file.getSize() > kMaxSysexFileBytes)
+        return false;
+    if (!file.hasFileExtension(".mid"))
+        return file.loadFileAsData(out) && out.getSize() >= 267u && static_cast<juce::int64>(out.getSize()) <= kMaxSysexFileBytes;
+    auto in = file.createInputStream();
+    if (in == nullptr)
+        return false;
+    juce::MidiFile mf;
+    if (!mf.readFrom(*in, false))
+        return false;
+    for (int t = 0; t < mf.getNumTracks(); ++t) {
+        const auto* track = mf.getTrack(t);
+        if (track == nullptr)
+            continue;
+        for (int e = 0; e < track->getNumEvents(); ++e) {
+            const auto& msg = track->getEventPointer(e)->message;
+            if (!msg.isSysEx())
+                continue;
+            const auto* raw = msg.getRawData();
+            const int len = msg.getRawDataSize();
+            if (raw == nullptr || len < 267 || raw[0] != 0xF0u || raw[len - 1] != 0xF7u)
+                continue;
+            if (static_cast<juce::int64>(out.getSize()) + len > kMaxSysexFileBytes)
+                return out.getSize() >= 267u;
+            out.append(raw, static_cast<size_t>(len));
+        }
+    }
+    return out.getSize() >= 267u;
+}
+
 bool isOnMessageThread() noexcept {
     auto* mm = juce::MessageManager::getInstanceWithoutCreating();
     return mm != nullptr && mm->isThisTheMessageThread();
@@ -1930,12 +1962,11 @@ bool OpenAMVirusClassicProcessor::exportSingleDumpBytes(std::array<uint8_t, 256>
 }
 
 bool OpenAMVirusClassicProcessor::importSysexFile(const juce::File& file, juce::String* statusOut) {
-    const auto fileSize = file.getSize();
     juce::MemoryBlock mb;
-    if (fileSize < 267 || fileSize > kMaxSysexFileBytes || !file.loadFileAsData(mb) || mb.getSize() < 267u) {
+    if (!readSysexBytesFromFile(file, mb)) {
         if (statusOut)
-            *statusOut = "Not a valid Virus .syx Single dump";
-        setStatusToast("Invalid .syx file");
+            *statusOut = "Not a valid Virus .syx / .mid Single dump";
+        setStatusToast("Invalid .syx/.mid file");
         return false;
     }
     const auto dumps = virusclassic::parseSingleDumpsWithAddressFromSysex(
@@ -2249,11 +2280,80 @@ void OpenAMVirusClassicProcessor::rebuildPatchManagerBanksInternal(bool refreshR
         banks.push_back(std::move(rec));
     }
 
+    auto scanFolder = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder,
+                          bool readOnly, bool recursive) {
+        suite::BankRecord ub;
+        ub.id = bankId;
+        ub.name = bankName;
+        ub.kind = suite::BankKind::User;
+        ub.readOnly = readOnly;
+        ub.originalIndex = static_cast<int>(banks.size());
+        ub.folderPath = folder;
+
+        const auto files = suite::PatchBankManager::collectPatchFiles(
+            folder, ".syx;.mid", patchManager_.zipCacheDirectory(), recursive);
+        int slot = 0;
+        for (const auto& f : files) {
+            if (f.isSymbolicLink() || (folder.isDirectory() && !f.isAChildOf(folder)))
+                continue;
+            const auto fsz = f.getSize();
+            if (fsz < 267 || fsz > kMaxSysexFileBytes)
+                continue;
+            juce::MemoryBlock raw;
+            std::vector<virusclassic::ParsedSingleDump> parsed;
+            if (readSysexBytesFromFile(f, raw)) {
+                parsed = virusclassic::parseSingleDumpsWithAddressFromSysex(
+                    static_cast<const uint8_t*>(raw.getData()), raw.getSize());
+            }
+            if (parsed.size() > 1u) {
+                for (size_t di = 0; di < parsed.size(); ++di) {
+                    const auto& d = parsed[di];
+                    suite::PatchRecord pr;
+                    pr.uri = f.getFullPathName() + "::" + juce::String(static_cast<int>(di));
+                    pr.bankId = ub.id;
+                    pr.bankIndex = ub.originalIndex;
+                    pr.slotIndex = slot++;
+                    const juce::String nm = virusclassic::extractSingleName(d.data.data());
+                    pr.name = nm.isNotEmpty()
+                                  ? (juce::String(static_cast<int>(di)).paddedLeft('0', 3) + " " + nm)
+                                  : (f.getFileNameWithoutExtension() + " " + juce::String(static_cast<int>(di)));
+                    pr.nativeCategory = virusclassic::categoryNameForByte(d.data[251]);
+                    pr.stdCategory = suite::mapNativeCategoryToStandard(pr.nativeCategory);
+                    pr.contentHash = suite::fnv1a64(d.data.data(), 256);
+                    pr.readOnly = readOnly;
+                    pr.sourceFile = f;
+                    ub.patches.push_back(std::move(pr));
+                }
+                continue;
+            }
+            suite::PatchRecord pr;
+            pr.uri = f.getFullPathName();
+            pr.bankId = ub.id;
+            pr.bankIndex = ub.originalIndex;
+            pr.slotIndex = slot++;
+            pr.name = f.getFileNameWithoutExtension();
+            pr.nativeCategory = "Off";
+            pr.stdCategory = "Init/Other";
+            pr.readOnly = readOnly;
+            pr.sourceFile = f;
+            if (parsed.size() == 1u) {
+                pr.nativeCategory = virusclassic::categoryNameForByte(parsed[0].data[251]);
+                pr.stdCategory = suite::mapNativeCategoryToStandard(pr.nativeCategory);
+                pr.contentHash = suite::fnv1a64(parsed[0].data.data(), 256);
+            }
+            ub.patches.push_back(std::move(pr));
+        }
+        banks.push_back(std::move(ub));
+    };
+
     const auto userRoot = getUserBanksRoot();
     if (userRoot != juce::File() && userRoot.isDirectory() && !userRoot.isSymbolicLink()) {
+        const auto rootFiles = suite::PatchBankManager::collectPatchFiles(
+            userRoot, ".syx;.mid", patchManager_.zipCacheDirectory(), false);
+        if (!rootFiles.empty())
+            scanFolder("user_root", "UserBanks Root", userRoot, false, false);
         auto dirs = userRoot.findChildFiles(juce::File::findDirectories, false);
         dirs.sort();
-        int uIdx = nextOrigIdx;
         for (const auto& dir : dirs) {
             if (dir.isSymbolicLink() || !dir.isAChildOf(userRoot) ||
                 dir.getParentDirectory() != userRoot)
@@ -2261,48 +2361,16 @@ void OpenAMVirusClassicProcessor::rebuildPatchManagerBanksInternal(bool refreshR
             const auto leaf = dir.getFileName();
             if (!isSafeLeafToken(leaf))
                 continue;
-            suite::BankRecord ub;
-            ub.id = "user_" + leaf;
-            ub.name = leaf;
-            ub.kind = suite::BankKind::User;
-            ub.readOnly = false;
-            ub.originalIndex = uIdx++;
-            ub.folderPath = dir;
-
-            auto files = dir.findChildFiles(juce::File::findFiles, false, "*.syx");
-            files.sort();
-            int slot = 0;
-            for (const auto& f : files) {
-                if (f.isSymbolicLink() || !f.isAChildOf(dir) || f.getParentDirectory() != dir)
-                    continue;
-                const auto fsz = f.getSize();
-                if (fsz < 267 || fsz > kMaxSysexFileBytes)
-                    continue;
-                suite::PatchRecord pr;
-                pr.uri = f.getFullPathName();
-                pr.bankId = ub.id;
-                pr.bankIndex = ub.originalIndex;
-                pr.slotIndex = slot++;
-                pr.name = f.getFileNameWithoutExtension();
-                pr.nativeCategory = "Off";
-                pr.stdCategory = "Init/Other";
-                pr.readOnly = false;
-                pr.sourceFile = f;
-                if (auto in = f.createInputStream()) {
-                    uint8_t head[267]{};
-                    if (in->read(head, sizeof(head)) == static_cast<int>(sizeof(head))) {
-                        const auto parsed = virusclassic::parseSingleDumpsWithAddressFromSysex(head, sizeof(head));
-                        if (!parsed.empty()) {
-                            pr.nativeCategory = virusclassic::categoryNameForByte(parsed[0].data[251]);
-                            pr.stdCategory = suite::mapNativeCategoryToStandard(pr.nativeCategory);
-                            pr.contentHash = suite::fnv1a64(parsed[0].data.data(), 256);
-                        }
-                    }
-                }
-                ub.patches.push_back(std::move(pr));
-            }
-            banks.push_back(std::move(ub));
+            scanFolder("user_" + leaf, leaf, dir, false, true);
         }
+    }
+    for (const auto& src : patchManager_.externalSources()) {
+        if (!src.enabled)
+            continue;
+        const juce::File target(src.path);
+        if (!target.exists())
+            continue;
+        scanFolder("ext_" + src.id, target.getFileNameWithoutExtension(), target, true, true);
     }
 
     patchManager_.setBanks(std::move(banks));
@@ -2344,16 +2412,22 @@ bool OpenAMVirusClassicProcessor::loadPatchRecord(const suite::PatchRecord& rec)
         return loadSingleDumpRecord(bundled->data(), rec, nm.isNotEmpty() ? nm : rec.name, false);
     }
     if (rec.sourceFile != juce::File() && rec.sourceFile.existsAsFile()) {
-        const auto fsz = rec.sourceFile.getSize();
         juce::MemoryBlock mb;
-        if (fsz < 267 || fsz > kMaxSysexFileBytes || !rec.sourceFile.loadFileAsData(mb))
+        if (!readSysexBytesFromFile(rec.sourceFile, mb))
             return false;
         const auto dumps = virusclassic::parseSingleDumpsWithAddressFromSysex(
             static_cast<const uint8_t*>(mb.getData()), mb.getSize());
         if (dumps.empty())
             return false;
+        size_t dIdx = 0;
+        if (rec.uri.contains("::")) {
+            const int parsedIdx = rec.uri.fromLastOccurrenceOf("::", false, false).getIntValue();
+            if (parsedIdx < 0 || static_cast<size_t>(parsedIdx) >= dumps.size())
+                return false;
+            dIdx = static_cast<size_t>(parsedIdx);
+        }
         const juce::String label = rec.name.isNotEmpty() ? rec.name : rec.sourceFile.getFileNameWithoutExtension();
-        return loadSingleDumpRecord(dumps[0].data.data(), rec, label, true);
+        return loadSingleDumpRecord(dumps[dIdx].data.data(), rec, label, true);
     }
     if (rec.bankIndex >= 0 && rec.bankIndex <= 8) {
         selectBankAndProgram(rec.bankIndex, rec.slotIndex, true);

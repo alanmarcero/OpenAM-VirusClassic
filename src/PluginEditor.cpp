@@ -342,9 +342,15 @@ void OpenAMVirusClassicEditor::togglePatchBrowser() {
         };
         cb.onDuplicateUserBank = [this](const juce::String& bankId) { processor_.duplicateUserPatchBank(bankId); };
         cb.onDeleteUserBank = [this](const juce::String& bankId) { processor_.deleteUserPatchBank(bankId); };
+        cb.onRescan = [this]() { processor_.rebuildPatchManagerBanks(); };
         cb.onClose = [this]() { grabKeyboardFocus(); resized(); };
 
         patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
+        patchBrowser_->setNativeCategories(
+            {"Off", "Lead", "Bass", "Pad", "Decay", "Pluck", "Acid", "Classic",
+             "Arpeggiator", "Effects", "Drums", "Percussion", "Input", "Vocoder",
+             "Favourites 1", "Favourites 2", "Favourites 3"},
+            0);
         patchBrowser_->setTheme(suite::ToolbarTheme::forTheme(
             processor_.getExtendedSettings().theme, virusclassic::ui::Palette::kRedLit));
         addChildComponent(*patchBrowser_);
