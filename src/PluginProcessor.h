@@ -42,6 +42,8 @@ public:
         uint8_t lcdRaw1[16]{};
         uint8_t lcdCgram[64]{};
         bool hasLcdRaw = false;
+        uint8_t editBuffer[256]{};
+        bool hasEditBuffer = false;
         uint64_t ledBits = 0;
         float lfo1LedPwm = 0.0f;
         float lfo2LedPwm = 0.0f;
@@ -123,6 +125,8 @@ public:
 
     bool importSysexFile(const juce::File& file, juce::String* statusOut = nullptr);
     bool exportCurrentSingleSysex(const juce::File& file) const;
+    bool exportCurrentMultiSysex(const juce::File& file) const;
+    void syncLiveEditBufferToApvts(const UiSnapshot& snap);
     bool exportPatchPackZip(const juce::File& destZip, const juce::String& bankId = {});
     bool exportSingleDumpBytes(std::array<uint8_t, 256>& out256) const;
     bool applySingleDumpBytes(const uint8_t in256[256], bool preserveLocked = true);
@@ -152,6 +156,7 @@ public:
     bool performRedo();
     bool canUndo() const noexcept { return undo_.canUndo(); }
     bool canRedo() const noexcept { return undo_.canRedo(); }
+    bool isSyncingParams() const noexcept { return (paramSyncSeq_.load(std::memory_order_acquire) & 1u) != 0u; }
     void pushUndoSnapshot(const juce::String& groupTag = {});
     void selectAbSlot(int slot);
     void copyActiveAbSlot();
@@ -237,6 +242,7 @@ private:
     void resetMultiPcStateLocked() noexcept;
     void startUiMultiProgramChangeLocked(int prog) noexcept;
     void advanceMultiPcLocked(int numSamples) noexcept;
+    void advanceSwitchDwellLocked(int numSamples) noexcept;
     void sendSingleModeIfMultiLocked() noexcept;
     void sendBankAndProgramToBoardLocked(int bank, int prog, bool reassertLocks) noexcept;
     void drainCmdRingOnAudioThread() noexcept;
@@ -379,6 +385,13 @@ private:
     int multiPcTargetProg_ = -1;
     bool multiPcRestoreAfter_ = false;
     bool lastTurboMidi_ = true;
+    std::array<int, 32> switchHoldSamples_{};
+    std::array<bool, 32> switchPendingRelease_{};
+    int lastLcdBank_ = -1;
+    int lastLcdProg_ = -1;
+    std::array<uint8_t, 256> lastSyncedBoardEdit_{};
+    bool hasLastSyncedBoardEdit_ = false;
+    std::atomic<bool> pendingEditCommit_{ false };
 
     suite::MidiOutFramer<8192> midiOutFramer_;
     juce::MidiBuffer midiOut_;

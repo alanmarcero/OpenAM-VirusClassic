@@ -88,6 +88,11 @@ public:
         return ScopedSuppression(*this);
     }
 
+    bool hasActiveGesture() const noexcept
+    {
+        return activeGestures_.load(std::memory_order_relaxed) > 0;
+    }
+
     // Lock-free and allocation-free: safe to call from UI or audio threads.
     void markDirty() noexcept
     {
@@ -345,7 +350,15 @@ private:
     }
 
     void parameterValueChanged(int, float) override { markDirty(); }
-    void parameterGestureChanged(int, bool) override {}
+    void parameterGestureChanged(int, bool gestureIsStarting) override
+    {
+        if (gestureIsStarting) {
+            activeGestures_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        int cur = activeGestures_.load(std::memory_order_relaxed);
+        while (cur > 0 && !activeGestures_.compare_exchange_weak(cur, cur - 1, std::memory_order_relaxed)) {}
+    }
     void audioProcessorParameterChanged(juce::AudioProcessor *, int, float) override {}
 
     void audioProcessorChanged(juce::AudioProcessor *, const ChangeDetails &details) override
@@ -360,6 +373,10 @@ private:
             return;
         if (!isDirty()) {
             pendingTicks_ = 0;
+            return;
+        }
+        if (activeGestures_.load(std::memory_order_relaxed) > 0 && pendingTicks_ < 25) {
+            ++pendingTicks_;
             return;
         }
         const uint64_t gen = changeGeneration_.load(std::memory_order_acquire);
@@ -378,6 +395,7 @@ private:
 
     std::atomic<bool> enabled_{false};
     std::atomic<int> suppressDepth_{0};
+    std::atomic<int> activeGestures_{0};
     std::atomic<uint64_t> changeGeneration_{0};
     std::atomic<uint64_t> savedGeneration_{0};
 

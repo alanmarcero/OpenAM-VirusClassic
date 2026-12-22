@@ -184,8 +184,8 @@ void drawMeterBarHorizontal(juce::Graphics& g, juce::Rectangle<float> r, float f
 // Hold-to-repeat + scroll-wheel patch stepper button
 class VirusClassicPanel::StepButton final : public juce::TextButton, private juce::Timer {
 public:
-    StepButton(const juce::String& text, int delta, std::function<void(int)> onStep)
-        : juce::TextButton(text), delta_(delta), onStep_(std::move(onStep)) {}
+    StepButton(const juce::String& text, int delta, const bool& scrollEnabled, std::function<void(int)> onStep)
+        : juce::TextButton(text), delta_(delta), scrollEnabled_(scrollEnabled), onStep_(std::move(onStep)) {}
     ~StepButton() override { stopTimer(); }
 
     void mouseDown(const juce::MouseEvent& e) override {
@@ -203,7 +203,7 @@ public:
         juce::TextButton::mouseExit(e);
     }
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& w) override {
-        if (onStep_ && std::abs(w.deltaY) > 0.01f)
+        if (scrollEnabled_ && onStep_ && std::abs(w.deltaY) > 0.01f)
             onStep_(w.deltaY > 0.0f ? 1 : -1);
     }
 
@@ -219,6 +219,7 @@ private:
     }
 
     int delta_ = 1;
+    const bool& scrollEnabled_;
     std::function<void(int)> onStep_;
 };
 
@@ -233,11 +234,14 @@ public:
         setRotaryParameters(-2.3561945f, 2.3561945f, true);
     }
 
+    const juce::String& paramId() const noexcept { return paramId_; }
+
     void mouseDown(const juce::MouseEvent& e) override {
         if (VirusClassicPanel::isMenuTrigger(e)) {
             owner_.showParamContextMenu(paramId_, e.getScreenPosition());
             return;
         }
+        dragStartVal_ = getValue();
         juce::Slider::mouseDown(e);
     }
     void mouseDrag(const juce::MouseEvent& e) override {
@@ -245,20 +249,32 @@ public:
             return;
         juce::Slider::mouseDrag(e);
     }
+    void mouseUp(const juce::MouseEvent& e) override {
+        juce::Slider::mouseUp(e);
+        if (std::abs(getValue() - dragStartVal_) > 1e-4)
+            owner_.processor_.pushUndoSnapshot(paramId_);
+    }
     void mouseDoubleClick(const juce::MouseEvent& e) override {
         if (VirusClassicPanel::isMenuTrigger(e))
             return;
+        const double before = getValue();
         juce::Slider::mouseDoubleClick(e);
+        if (std::abs(getValue() - before) > 1e-4)
+            owner_.processor_.pushUndoSnapshot(paramId_);
     }
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
         if (!owner_.scrollWheelEnabled_)
             return;
+        const double before = getValue();
         juce::Slider::mouseWheelMove(e, wheel);
+        if (std::abs(getValue() - before) > 1e-4)
+            owner_.processor_.pushUndoSnapshot(paramId_);
     }
 
 private:
     VirusClassicPanel& owner_;
     juce::String paramId_;
+    double dragStartVal_ = 0.0;
 };
 
 // Deep Edit combo box enforcing the unified right-click / Alt-click 3-item menu
@@ -266,6 +282,8 @@ class VirusClassicPanel::DeepParamCombo final : public juce::ComboBox {
 public:
     DeepParamCombo(VirusClassicPanel& owner, juce::String paramId)
         : owner_(owner), paramId_(std::move(paramId)) {}
+
+    const juce::String& paramId() const noexcept { return paramId_; }
 
     void mouseDown(const juce::MouseEvent& e) override {
         if (VirusClassicPanel::isMenuTrigger(e)) {
@@ -296,14 +314,6 @@ VirusClassicPanel::VirusClassicPanel(OpenAMVirusClassicProcessor& processor, Cal
     setLookAndFeel(&laf_);
     setWantsKeyboardFocus(false);
     lastKnobNorm_.fill(-1.0f);
-    const auto& knobs = knobDefs();
-    for (int i = 0; i < kNumKnobs; ++i) {
-        const size_t idx = static_cast<size_t>(i);
-        const char* id = knobs[idx].paramId;
-        knobRaw_[idx] = processor_.apvts().getRawParameterValue(id);
-        knobParam_[idx] = processor_.apvts().getParameter(id);
-        knobCcEntry_[idx] = processor_.midiCc().findEntry(knobRaw_[idx]);
-    }
     buildTopBarControls();
     for (int i = 0; i < 6; ++i) {
         deepTabBtns_[static_cast<size_t>(i)].setButtonText(kDeepTabNames[i]);
@@ -355,8 +365,8 @@ void VirusClassicPanel::buildTopBarControls() {
     };
     addAndMakeVisible(bankBox_);
 
-    prevBtn_ = std::make_unique<StepButton>("<", -1, [this](int d) { processor_.stepProgram(d); });
-    nextBtn_ = std::make_unique<StepButton>(">", +1, [this](int d) { processor_.stepProgram(d); });
+    prevBtn_ = std::make_unique<StepButton>("<", -1, scrollWheelEnabled_, [this](int d) { processor_.stepProgram(d); });
+    nextBtn_ = std::make_unique<StepButton>(">", +1, scrollWheelEnabled_, [this](int d) { processor_.stepProgram(d); });
     prevBtn_->setTooltip("Previous patch (hold to repeat or scroll wheel)");
     nextBtn_->setTooltip("Next patch (hold to repeat or scroll wheel)");
     addAndMakeVisible(*prevBtn_);
@@ -636,6 +646,10 @@ void VirusClassicPanel::rebuildDeepEditCards() {
                 addAndMakeVisible(*cbWidget);
                 auto att = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
                     processor_.apvts(), ps->id, *cbWidget);
+                cbWidget->onChange = [this, id = juce::String(ps->id)]() {
+                    if (isShowing() && !processor_.isSyncingParams())
+                        processor_.pushUndoSnapshot(id);
+                };
                 card.captions.emplace_back(shortDeepCaption(ps->name, deepTab_));
                 card.captionRects.push_back({ x, y, cellW - 4.0f, 10.0f });
                 card.widgets.push_back(std::move(cbWidget));
@@ -747,12 +761,7 @@ bool VirusClassicPanel::syncQwertyKeys(const std::function<bool(int)>& isKeyDown
 }
 
 void VirusClassicPanel::releaseAllPerformanceInputs() {
-    if (knobGestureOpen_ && dragKnob_ >= 0 && dragKnob_ < kNumKnobs) {
-        if (auto* p = processor_.apvts().getParameter(knobDefs()[static_cast<size_t>(dragKnob_)].paramId))
-            p->endChangeGesture();
-    }
-    knobGestureOpen_ = false;
-    dragKnob_ = -1;
+    endActiveKnobDrag(false);
 
     if (pressedSwitch_ >= 0 && pressedSwitch_ < kNumSwitches)
         processor_.setPanelSwitch(switchDefs()[static_cast<size_t>(pressedSwitch_)].hwSwitch, false);
@@ -918,6 +927,9 @@ void VirusClassicPanel::timerCallback() {
     }
 
     const auto next = processor_.captureUiSnapshot(false);
+    processor_.syncLiveEditBufferToApvts(next);
+    if (drawerMode_ == DrawerMode::DeepEdit)
+        syncDeepDrawerCcVisuals();
     const bool siliconOpen = (drawerMode_ == DrawerMode::Silicon);
 
     const bool lcdChanged =
@@ -1297,6 +1309,7 @@ void VirusClassicPanel::paintDrawer(juce::Graphics& g, float physicalScale, juce
     if (drawerMode_ == DrawerMode::None)
         return;
     ensureDrawerCache(physicalScale);
+    g.setColour(juce::Colours::white);
     g.drawImage(drawerCache_, 0, static_cast<int>(kBaseH), static_cast<int>(kBaseW), static_cast<int>(kDrawerH),
                 0, 0, drawerCache_.getWidth(), drawerCache_.getHeight());
     if (drawerMode_ == DrawerMode::Silicon)
@@ -1309,6 +1322,7 @@ void VirusClassicPanel::paint(juce::Graphics& g) {
 
     if (clip.intersects(juce::Rectangle<float>{ 0.0f, kTopBarH, kBaseW, kBaseH - kTopBarH })) {
         ensureStaticCache(physScale);
+        g.setColour(juce::Colours::white);
         g.drawImage(staticCache_, 0, 0, static_cast<int>(kBaseW), static_cast<int>(kBaseH),
                     0, 0, staticCache_.getWidth(), staticCache_.getHeight());
     }
@@ -1438,25 +1452,68 @@ int VirusClassicPanel::hitTestSwitch(juce::Point<float> pt) const noexcept {
     return -1;
 }
 
+void VirusClassicPanel::resolveKnobTargets(int knobIdx, const char*& primaryId, const char*& secondaryId) const noexcept {
+    secondaryId = nullptr;
+    if (knobIdx < 0 || knobIdx >= kNumKnobs) {
+        primaryId = "";
+        return;
+    }
+    primaryId = knobDefs()[static_cast<size_t>(knobIdx)].paramId;
+    if (knobIdx == 6) {
+        if (juce::roundToInt(processor_.midiCc().valueFor("osc1_shape")) < 64)
+            primaryId = "osc1_wave";
+        return;
+    }
+    if (knobIdx == 10) {
+        if (juce::roundToInt(processor_.midiCc().valueFor("osc2_shape")) < 64)
+            primaryId = "osc2_wave";
+        return;
+    }
+    if (knobIdx == 17 || knobIdx == 18 || knobIdx == 19) {
+        const char* f2Id = (knobIdx == 17) ? "resonance2" : ((knobIdx == 18) ? "flt_env_amt2" : "flt_keyfollow2");
+        const bool f1 = hw::isLedLit(snap_.ledBits, hw::LedBit::kFilt1Select);
+        const bool f2 = hw::isLedLit(snap_.ledBits, hw::LedBit::kFilt2Select);
+        if (f2 && !f1) {
+            primaryId = f2Id;
+            return;
+        }
+        if (f1 && f2)
+            secondaryId = f2Id;
+    }
+}
+
+float VirusClassicPanel::paramNormEffective(const char* paramId) const noexcept {
+    if (paramId == nullptr || paramId[0] == '\0')
+        return 0.0f;
+    if (auto* p = processor_.apvts().getParameter(paramId))
+        return std::clamp(p->convertTo0to1(processor_.midiCc().valueFor(paramId)), 0.0f, 1.0f);
+    return 0.0f;
+}
+
 float VirusClassicPanel::knobNormValue(int knobIdx) const noexcept {
     if (knobIdx < 0 || knobIdx >= kNumKnobs)
         return 0.0f;
-    const size_t idx = static_cast<size_t>(knobIdx);
-    const auto* raw = knobRaw_[idx];
-    const auto* param = knobParam_[idx];
-    if (raw == nullptr || param == nullptr)
-        return 0.0f;
-    return std::clamp(param->convertTo0to1(processor_.midiCc().valueFor(knobCcEntry_[idx], raw)), 0.0f, 1.0f);
+    const char* primaryId = nullptr;
+    const char* secondaryId = nullptr;
+    resolveKnobTargets(knobIdx, primaryId, secondaryId);
+    return paramNormEffective(primaryId);
 }
 
-void VirusClassicPanel::applyKnobNormValue(int knobIdx, float norm01) {
+void VirusClassicPanel::applyKnobNormValue(int knobIdx, float norm01,
+                                           const char* primaryId, const char* secondaryId) {
     if (knobIdx < 0 || knobIdx >= kNumKnobs)
         return;
     const size_t idx = static_cast<size_t>(knobIdx);
     const auto& kd = knobDefs()[idx];
     const float clamped = std::clamp(norm01, 0.0f, 1.0f);
-    if (auto* param = knobParam_[idx])
-        param->setValueNotifyingHost(clamped);
+    if (primaryId != nullptr && primaryId[0] != '\0') {
+        if (auto* p = processor_.apvts().getParameter(primaryId))
+            p->setValueNotifyingHost(clamped);
+    }
+    if (secondaryId != nullptr && secondaryId[0] != '\0') {
+        if (auto* p = processor_.apvts().getParameter(secondaryId))
+            p->setValueNotifyingHost(clamped);
+    }
     if (kd.hwPot >= 0 && kd.hwPot < 32 &&
         (kd.hwPot == hw::kPotMasterVolume || kd.hwPot == hw::kPotValue ||
          kd.hwPot == hw::kPotDefinable1 || kd.hwPot == hw::kPotDefinable2)) {
@@ -1464,6 +1521,50 @@ void VirusClassicPanel::applyKnobNormValue(int knobIdx, float norm01) {
     }
     lastKnobNorm_[idx] = knobNormValue(knobIdx);
     repaintRect(knobDirtyRect(kd));
+}
+
+void VirusClassicPanel::endActiveKnobDrag(bool pushUndo) {
+    if (dragKnob_ < 0)
+        return;
+    const int prevKnob = dragKnob_;
+    if (knobGestureOpen_) {
+        if (activePrimaryId_ != nullptr) {
+            if (auto* p = processor_.apvts().getParameter(activePrimaryId_))
+                p->endChangeGesture();
+        }
+        if (activeSecondaryId_ != nullptr) {
+            if (auto* p = processor_.apvts().getParameter(activeSecondaryId_))
+                p->endChangeGesture();
+        }
+        if (pushUndo && activePrimaryId_ != nullptr)
+            processor_.pushUndoSnapshot(activePrimaryId_);
+    }
+    knobGestureOpen_ = false;
+    dragKnob_ = -1;
+    activePrimaryId_ = nullptr;
+    activeSecondaryId_ = nullptr;
+    repaintKnob(prevKnob);
+}
+
+void VirusClassicPanel::syncDeepDrawerCcVisuals() {
+    auto& cc = processor_.midiCc();
+    for (auto& card : deepCards_) {
+        for (auto& w : card.widgets) {
+            if (auto* sl = dynamic_cast<DeepParamSlider*>(w.get())) {
+                if (sl->isMouseButtonDown())
+                    continue;
+                const double eff = static_cast<double>(cc.valueFor(sl->paramId()));
+                if (std::abs(sl->getValue() - eff) > 1e-3)
+                    sl->setValue(eff, juce::dontSendNotification);
+                continue;
+            }
+            if (auto* cb = dynamic_cast<DeepParamCombo*>(w.get())) {
+                const int effIdx = juce::roundToInt(cc.valueFor(cb->paramId()));
+                if (effIdx >= 0 && effIdx < cb->getNumItems() && cb->getSelectedItemIndex() != effIdx)
+                    cb->setSelectedItemIndex(effIdx, juce::dontSendNotification);
+            }
+        }
+    }
 }
 
 void VirusClassicPanel::updateHover(juce::Point<float> pt) {
@@ -1476,11 +1577,18 @@ void VirusClassicPanel::updateHover(juce::Point<float> pt) {
     hoverKnob_ = hk;
     hoverSwitch_ = hs;
     if (hk >= 0) {
+        const char* primaryId = nullptr;
+        const char* secondaryId = nullptr;
+        resolveKnobTargets(hk, primaryId, secondaryId);
         const auto& kd = knobDefs()[static_cast<size_t>(hk)];
         juce::String tip(kd.label);
-        if (const auto* param = knobParam_[static_cast<size_t>(hk)])
-            tip += ": " + param->getCurrentValueAsText();
-        const int cc = processor_.midiCc().assignment(kd.paramId);
+        if (const auto* param = processor_.apvts().getParameter(primaryId)) {
+            tip = param->getName(64);
+            if (secondaryId != nullptr)
+                tip += " (F1+F2)";
+            tip += ": " + param->getText(paramNormEffective(primaryId), 32);
+        }
+        const int cc = processor_.midiCc().assignment(primaryId);
         if (cc >= 0)
             tip += " [CC " + juce::String(cc) + "]";
         setTooltip(tip);
@@ -1509,13 +1617,23 @@ void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
 
     const int ki = hitTestKnob(pt);
     if (ki >= 0) {
+        const char* primaryId = nullptr;
+        const char* secondaryId = nullptr;
+        resolveKnobTargets(ki, primaryId, secondaryId);
         if (isMenuTrigger(e)) {
-            showParamContextMenu(knobDefs()[static_cast<size_t>(ki)].paramId, e.getScreenPosition());
+            showParamContextMenu(primaryId, e.getScreenPosition());
             return;
         }
-        if (auto* p = processor_.apvts().getParameter(knobDefs()[static_cast<size_t>(ki)].paramId)) {
+        endActiveKnobDrag(false);
+        activePrimaryId_ = primaryId;
+        activeSecondaryId_ = secondaryId;
+        if (auto* p = processor_.apvts().getParameter(activePrimaryId_)) {
             p->beginChangeGesture();
             knobGestureOpen_ = true;
+        }
+        if (activeSecondaryId_ != nullptr) {
+            if (auto* p2 = processor_.apvts().getParameter(activeSecondaryId_))
+                p2->beginChangeGesture();
         }
         dragKnob_ = ki;
         dragKnobStartY_ = pt.y;
@@ -1569,7 +1687,7 @@ void VirusClassicPanel::mouseDrag(const juce::MouseEvent& e) {
     if (dragKnob_ >= 0) {
         const float sens = e.mods.isShiftDown() ? 0.001f : 0.005f;
         const float next = std::clamp(dragKnobStartNorm_ + (dragKnobStartY_ - pt.y) * sens, 0.0f, 1.0f);
-        applyKnobNormValue(dragKnob_, next);
+        applyKnobNormValue(dragKnob_, next, activePrimaryId_, activeSecondaryId_);
         return;
     }
     if (draggingPitch_) {
@@ -1606,17 +1724,8 @@ void VirusClassicPanel::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void VirusClassicPanel::mouseUp(const juce::MouseEvent&) {
-    if (dragKnob_ >= 0) {
-        const int prevKnob = dragKnob_;
-        if (knobGestureOpen_) {
-            if (auto* p = processor_.apvts().getParameter(knobDefs()[static_cast<size_t>(prevKnob)].paramId))
-                p->endChangeGesture();
-            processor_.pushUndoSnapshot(knobDefs()[static_cast<size_t>(prevKnob)].paramId);
-        }
-        knobGestureOpen_ = false;
-        dragKnob_ = -1;
-        repaintKnob(prevKnob);
-    }
+    if (dragKnob_ >= 0)
+        endActiveKnobDrag(true);
     if (pressedSwitch_ >= 0) {
         const int prevSwitch = pressedSwitch_;
         processor_.setPanelSwitch(switchDefs()[static_cast<size_t>(prevSwitch)].hwSwitch, false);
@@ -1646,11 +1755,23 @@ void VirusClassicPanel::mouseDoubleClick(const juce::MouseEvent& e) {
     const auto pt = e.position;
     const int ki = hitTestKnob(pt);
     if (ki >= 0) {
-        if (auto* p = processor_.apvts().getParameter(knobDefs()[static_cast<size_t>(ki)].paramId)) {
+        endActiveKnobDrag(false);
+        const char* primaryId = nullptr;
+        const char* secondaryId = nullptr;
+        resolveKnobTargets(ki, primaryId, secondaryId);
+        if (auto* p = processor_.apvts().getParameter(primaryId)) {
             p->beginChangeGesture();
-            applyKnobNormValue(ki, p->getDefaultValue());
+            if (secondaryId != nullptr) {
+                if (auto* p2 = processor_.apvts().getParameter(secondaryId))
+                    p2->beginChangeGesture();
+            }
+            applyKnobNormValue(ki, p->getDefaultValue(), primaryId, secondaryId);
             p->endChangeGesture();
-            processor_.pushUndoSnapshot(knobDefs()[static_cast<size_t>(ki)].paramId);
+            if (secondaryId != nullptr) {
+                if (auto* p2 = processor_.apvts().getParameter(secondaryId))
+                    p2->endChangeGesture();
+            }
+            processor_.pushUndoSnapshot(primaryId);
         }
         return;
     }
@@ -1684,7 +1805,7 @@ void VirusClassicPanel::mouseExit(const juce::MouseEvent&) {
 }
 
 void VirusClassicPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
-    if (!scrollWheelEnabled_ || std::abs(wheel.deltaY) < 1e-4f)
+    if (!scrollWheelEnabled_ || std::abs(wheel.deltaY) < 1e-4f || dragKnob_ >= 0)
         return;
     const auto pt = e.position;
     // PITCH wheel intentionally ignores scroll wheel per spring-return contract
@@ -1699,11 +1820,23 @@ void VirusClassicPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::Mo
     }
     const int ki = hitTestKnob(pt);
     if (ki >= 0) {
-        if (auto* p = processor_.apvts().getParameter(knobDefs()[static_cast<size_t>(ki)].paramId)) {
+        const char* primaryId = nullptr;
+        const char* secondaryId = nullptr;
+        resolveKnobTargets(ki, primaryId, secondaryId);
+        if (auto* p = processor_.apvts().getParameter(primaryId)) {
             const float step = (wheel.deltaY > 0.0f ? 1.0f : -1.0f) * (e.mods.isShiftDown() ? 0.005f : 0.025f);
             p->beginChangeGesture();
-            applyKnobNormValue(ki, knobNormValue(ki) + step);
+            if (secondaryId != nullptr) {
+                if (auto* p2 = processor_.apvts().getParameter(secondaryId))
+                    p2->beginChangeGesture();
+            }
+            applyKnobNormValue(ki, knobNormValue(ki) + step, primaryId, secondaryId);
             p->endChangeGesture();
+            if (secondaryId != nullptr) {
+                if (auto* p2 = processor_.apvts().getParameter(secondaryId))
+                    p2->endChangeGesture();
+            }
+            processor_.pushUndoSnapshot(primaryId);
         }
     }
 }
@@ -1715,10 +1848,19 @@ void VirusClassicPanel::focusLost(FocusChangeType) {
 bool VirusClassicPanel::beginKnobDragForTest(int knobIdx) {
     if (knobIdx < 0 || knobIdx >= kNumKnobs)
         return false;
-    auto* p = processor_.apvts().getParameter(knobDefs()[static_cast<size_t>(knobIdx)].paramId);
+    const char* primaryId = nullptr;
+    const char* secondaryId = nullptr;
+    resolveKnobTargets(knobIdx, primaryId, secondaryId);
+    auto* p = processor_.apvts().getParameter(primaryId);
     if (p == nullptr)
         return false;
     p->beginChangeGesture();
+    if (secondaryId != nullptr) {
+        if (auto* p2 = processor_.apvts().getParameter(secondaryId))
+            p2->beginChangeGesture();
+    }
+    activePrimaryId_ = primaryId;
+    activeSecondaryId_ = secondaryId;
     knobGestureOpen_ = true;
     dragKnob_ = knobIdx;
     dragKnobStartY_ = 0.0f;
@@ -1730,16 +1872,11 @@ void VirusClassicPanel::updateKnobDragForTest(float deltaY, bool fineShift) {
     if (dragKnob_ < 0)
         return;
     const float sens = fineShift ? 0.001f : 0.005f;
-    applyKnobNormValue(dragKnob_, dragKnobStartNorm_ - deltaY * sens);
+    applyKnobNormValue(dragKnob_, dragKnobStartNorm_ - deltaY * sens, activePrimaryId_, activeSecondaryId_);
 }
 
 void VirusClassicPanel::endKnobDragForTest() {
-    if (knobGestureOpen_ && dragKnob_ >= 0) {
-        if (auto* p = processor_.apvts().getParameter(knobDefs()[static_cast<size_t>(dragKnob_)].paramId))
-            p->endChangeGesture();
-    }
-    knobGestureOpen_ = false;
-    dragKnob_ = -1;
+    endActiveKnobDrag(false);
 }
 
 void VirusClassicPanel::beginPitchDragForTest() { draggingPitch_ = true; }
