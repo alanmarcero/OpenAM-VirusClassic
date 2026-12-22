@@ -123,7 +123,13 @@ void OpenAMVirusClassicEditor::updateWindowAspect() {
     // Capture current user scale before setResizeLimits clamps an uninitialized 0x0 editor
     const float scale = (getWidth() > 200) ? (float(getWidth()) / logW) : kDefaultScale;
     applyAspectAndResizeLimits(logW, logH);
-    setSize(juce::roundToInt(logW * scale), juce::roundToInt(logH * scale));
+    const int minW = juce::roundToInt(logW * 0.50f);
+    const int minH = juce::roundToInt(logH * 0.50f);
+    const int maxW = juce::roundToInt(logW * 1.50f);
+    const int maxH = juce::roundToInt(logH * 1.50f);
+    const auto sz = clampSizeToDisplay(juce::roundToInt(logW * scale), double(logW) / double(logH),
+                                       minW, minH, maxW, maxH);
+    setSize(sz.x, sz.y);
 }
 
 void OpenAMVirusClassicEditor::paint(juce::Graphics& g) {
@@ -218,11 +224,13 @@ void OpenAMVirusClassicEditor::promptImportSyx() {
 }
 
 void OpenAMVirusClassicEditor::promptExportSyx() {
+    const bool isMulti = (processor_.captureUiSnapshot(false).currentBank == 8);
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Export Current Single Patch (.syx)", juce::File(), "*.syx");
+        isMulti ? "Export Current Multi Patch (.syx)" : "Export Current Single Patch (.syx)",
+        juce::File(), "*.syx");
     fileChooser_->launchAsync(
         juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-        [this, safe = juce::Component::SafePointer<OpenAMVirusClassicEditor>(this)](const juce::FileChooser& fc) {
+        [this, isMulti, safe = juce::Component::SafePointer<OpenAMVirusClassicEditor>(this)](const juce::FileChooser& fc) {
             if (safe == nullptr)
                 return;
             auto dest = fc.getResult();
@@ -230,7 +238,9 @@ void OpenAMVirusClassicEditor::promptExportSyx() {
                 return;
             if (!dest.hasFileExtension(".syx"))
                 dest = dest.withFileExtension(".syx");
-            if (processor_.exportCurrentSingleSysex(dest))
+            const bool ok = isMulti ? processor_.exportCurrentMultiSysex(dest)
+                                    : processor_.exportCurrentSingleSysex(dest);
+            if (ok)
                 processor_.setStatusToast("Exported " + dest.getFileName());
         });
 }
@@ -401,9 +411,13 @@ void OpenAMVirusClassicEditor::toggleSettingsDialog() {
         cb.onSaveCcProfile = [this](const juce::File& f) { processor_.midiCc().saveProfile(f); };
         cb.onLoadCcProfile = [this](const juce::File& f) { processor_.midiCc().loadProfile(f); };
         cb.onZoomPresetSelected = [this](float scale) {
+            const float logW = virusclassic::ui::kBaseW;
+            const float logH = static_cast<float>(panel_.desiredLogicalHeight());
             const float eff = (scale <= 0.0f) ? kDefaultScale : std::clamp(scale, 0.50f, 1.50f);
-            setSize(juce::roundToInt(virusclassic::ui::kBaseW * eff),
-                    juce::roundToInt(float(panel_.desiredLogicalHeight()) * eff));
+            const auto sz = clampSizeToDisplay(juce::roundToInt(logW * eff), double(logW) / double(logH),
+                                               juce::roundToInt(logW * 0.50f), juce::roundToInt(logH * 0.50f),
+                                               juce::roundToInt(logW * 1.50f), juce::roundToInt(logH * 1.50f));
+            setSize(sz.x, sz.y);
         };
         cb.getLivePdcSamples = [this]() { return processor_.getLatencySamples(); };
         cb.getRomSummary = [this]() { return processor_.getRomSummary(); };
@@ -434,6 +448,8 @@ void OpenAMVirusClassicEditor::toggleSettingsDialog() {
 }
 
 bool OpenAMVirusClassicEditor::keyPressed(const juce::KeyPress& key) {
+    const bool overlayOpen = (patchBrowser_ != nullptr && patchBrowser_->isVisible()) ||
+                             (settingsDialog_ != nullptr && settingsDialog_->isVisible());
     if (key == juce::KeyPress::escapeKey) {
         if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
             patchBrowser_->setVisible(false);
@@ -447,11 +463,22 @@ bool OpenAMVirusClassicEditor::keyPressed(const juce::KeyPress& key) {
         processor_.uiPanic();
         return true;
     }
-    if (!isTextEditorFocused() && key.getModifiers().isCommandDown() &&
-        (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
-        if (key.getModifiers().isShiftDown())
+    if (isTextEditorFocused() || overlayOpen)
+        return false;
+    const auto mods = key.getModifiers();
+    const int code = key.getKeyCode();
+    if (mods.isCommandDown() && !mods.isAltDown() && (code == 'Z' || code == 'z')) {
+        if (mods.isShiftDown())
             return processor_.performRedo();
         return processor_.performUndo();
+    }
+    if (qwertyEnabled_ && !mods.isCommandDown() && !mods.isCtrlDown() && !mods.isAltDown()) {
+        const int ch = (code >= 'a' && code <= 'z') ? (code - ('a' - 'A')) : code;
+        static constexpr const char kQwertyChars[] = "ZSXDCVGBHNJMQ2W3ER5T6Y7UI";
+        if (ch > 0 && ch < 128 && std::strchr(kQwertyChars, static_cast<char>(ch)) != nullptr) {
+            panel_.syncQwertyKeys([](int kc) { return juce::KeyPress::isKeyCurrentlyDown(kc); }, mods);
+            return true;
+        }
     }
     return false;
 }

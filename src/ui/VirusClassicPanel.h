@@ -114,8 +114,12 @@ private:
     void updateTopBarReadouts();
     int hitTestKnob(juce::Point<float> pt) const noexcept;
     int hitTestSwitch(juce::Point<float> pt) const noexcept;
+    void resolveKnobTargets(int knobIdx, const char*& primaryId, const char*& secondaryId) const noexcept;
+    float paramNormEffective(const char* paramId) const noexcept;
     float knobNormValue(int knobIdx) const noexcept;
-    void applyKnobNormValue(int knobIdx, float norm01);
+    void applyKnobNormValue(int knobIdx, float norm01, const char* primaryId, const char* secondaryId);
+    void endActiveKnobDrag(bool pushUndo);
+    void syncDeepDrawerCcVisuals();
 
     OpenAMVirusClassicProcessor& processor_;
     Callbacks cb_;
@@ -166,6 +170,8 @@ private:
     int hoverKnob_ = -1;
     int hoverSwitch_ = -1;
     int dragKnob_ = -1;
+    const char* activePrimaryId_ = nullptr;
+    const char* activeSecondaryId_ = nullptr;
     float dragKnobStartY_ = 0.0f;
     float dragKnobStartNorm_ = 0.0f;
     bool knobGestureOpen_ = false;
@@ -175,9 +181,6 @@ private:
     float wheelDragStartY_ = 0.0f;
     float wheelDragStartVal_ = 0.0f;
     int mouseKeyNote_ = -1;
-    std::array<std::atomic<float>*, kNumKnobs> knobRaw_{};
-    std::array<juce::RangedAudioParameter*, kNumKnobs> knobParam_{};
-    std::array<const MidiCcMapping::Entry*, kNumKnobs> knobCcEntry_{};
     std::array<float, kNumKnobs> lastKnobNorm_{};
     int lastLearningKnob_ = -1;
     uint32_t lastSwitchDownMask_ = 0u;
