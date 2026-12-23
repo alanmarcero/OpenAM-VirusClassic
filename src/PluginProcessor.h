@@ -10,6 +10,7 @@
 #include "hw/VirusClassicHwMap.h"
 #include "hw/VirusClassicRomLoader.h"
 #include "suite/AbSlots.h"
+#include "suite/AnalogUnisonEnsemble.h"
 #include "suite/ExtendedSettings.h"
 #include "suite/LastSessionState.h"
 #include "suite/LockFreeQueue.h"
@@ -33,7 +34,7 @@ class OpenAMVirusClassicProcessor final : public juce::AudioProcessor,
 public:
     static constexpr int kScopeSize = 256;
     static constexpr int kDefaultEditorW = 1440;
-    static constexpr int kDefaultEditorH = 595;
+    static constexpr int kDefaultEditorH = 632;
 
     struct UiSnapshot {
         char lcdLine0[17]{};
@@ -75,7 +76,7 @@ public:
     ~OpenAMVirusClassicProcessor() override;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -286,9 +287,18 @@ private:
     mutable suite::TripleBuffer<suite::RtSettings> rtSettings_;
     suite::MtsEspClient mtsEsp_;
     suite::PatchBankManager patchManager_{ "OpenAM-VirusClassic" };
+    suite::AnalogUnisonEnsemble analogUnison_;
     suite::SafetyLimiter limiter_;
     suite::AbCompareSlots abSlots_;
     suite::StateUndoManager undo_;
+
+    const MidiCcMapping::Entry* ccUnisonOn_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonModel_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonVoices_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonDetune_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonSpread_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonBody_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonVintage_ = nullptr;
 
     std::vector<const virusclassic::ParamSpec*> paramSpecList_;
     std::vector<std::atomic<float>*> paramRawList_;
@@ -408,7 +418,7 @@ private:
     // Non-RT string metadata lock (never acquired on the audio thread).
     mutable juce::SpinLock telLock_;
     juce::String romSourceLabel_{ "Bundled OS 4.90 Build 061" };
-    juce::String romSummary_{ "Bundled Access Virus Classic OS 4.90 Build 061 (CRC32 a202e443)" };
+    juce::String romSummary_{ "Bundled Virus Classic OS 4.90 Build 061 (CRC32 a202e443)" };
     juce::String customRomPath_;
     juce::String statusToast_;
     juce::String activeUserPatchName_;

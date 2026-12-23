@@ -1,4 +1,4 @@
-# OpenAM-VirusClassic: Hardware-Accurate Access Virus Classic Keyboard (OS 4.90) VST3 / AU / CLAP / LV2 / Standalone
+# OpenAM-VirusClassic: Hardware-Accurate Virus Classic Keyboard (OS 4.90) VST3 / AU / CLAP / LV2 / Standalone
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
@@ -81,7 +81,7 @@ if(OPENAMVIRUSCLASSIC_BUILD_TESTS)
 endif()
 
 option(OPENAMVIRUSCLASSIC_BUILD_PLUGIN "Build JUCE VST3 / AU / CLAP / LV2 / Standalone plugin" ON)
-option(OPENAM_VIRUSCLASSIC_TRADEMARK_FREE "Replace panel hardware wordmarks with generic OpenAM labels" OFF)
+option(OPENAM_VIRUSCLASSIC_TRADEMARK_FREE "Replace panel hardware wordmarks with generic OpenAM labels" ON)
 
 if(OPENAMVIRUSCLASSIC_BUILD_PLUGIN)
     set(OPENAMVIRUSCLASSIC_JUCE_DIR "" CACHE PATH "Path to local JUCE 8 checkout (empty: FetchContent from GitHub)")

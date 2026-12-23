@@ -90,7 +90,7 @@ cat > "$work/resources/welcome.html" <<EOF
 <html><head><meta charset="utf-8"></head>
 <body style="font-family: -apple-system, Helvetica, sans-serif; font-size: 13px;">
 <h2>$product $version</h2>
-<p>Installs $product by Alan Marcero with the bundled Access Virus Classic OS 4.90 Build 061 firmware and all 1,024 factory Single + 128 Multi presets ready to play.</p>
+<p>Installs $product by Alan Marcero with the bundled Virus Classic OS 4.90 Build 061 firmware and all 1,024 factory Single + 128 Multi presets ready to play.</p>
 <p>Use <b>Customize</b> to select which formats to install.</p>
 </body></html>
 EOF

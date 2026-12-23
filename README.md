@@ -1,10 +1,10 @@
 # OpenAM-VirusClassic
 
-> Unofficial hardware-emulated software recreation of the Access Virus Classic; not made, endorsed, or supported by Access Music / Kemper GmbH.
+> Independent hardware-emulated software recreation of the Virus Classic hardware synthesizer.
 
 ![OpenAM-VirusClassic front panel](docs/screenshots/preview.png)
 
-Cross-platform JUCE 8 synthesizer plugin and standalone app (**Windows VST3 / CLAP / Standalone `.exe`**, **macOS 11.0+ Universal `arm64;x86_64` VST3 / AU / CLAP / Standalone `.app` + `.pkg`**, and **Linux VST3 / LV2 / CLAP / Standalone**) executing the unmodified **Access Virus Classic OS 4.90 Build 061 (`vcl_490`)** firmware on clean-room emulated **Siemens `SAB 80C535-N` (12 MHz)** and **Motorola `DSP56362` (108 MHz boot / 100-101 MHz runtime)** silicon.
+Cross-platform JUCE 8 synthesizer plugin and standalone app (**Windows VST3 / CLAP / Standalone `.exe`**, **macOS 11.0+ Universal `arm64;x86_64` VST3 / AU / CLAP / Standalone `.app` + `.pkg`**, and **Linux VST3 / LV2 / CLAP / Standalone**) executing the unmodified **Virus Classic OS 4.90 Build 061 (`vcl_490`)** firmware on clean-room emulated **Siemens `SAB 80C535-N` (12 MHz)** and **Motorola `DSP56362` (108 MHz boot / 100-101 MHz runtime)** silicon.
 
 ## Pre-Loaded Firmware & Presets
 
@@ -21,7 +21,7 @@ You can also drag and drop or use **`LOAD ROM`** (top bar or Settings) to load a
 
 ## Interface & Workflow
 
-- **Panoramic Virus Classic Keyboard (`1840 x 760`, resizable, aspect-locked):** Bright crimson-red powder-coated steel faceplate with 6 deep-burgundy curved-tab section zones, oiled dark mahogany end cheeks and horizontal keybed rail, 32 fluted satin-black knobs, 30 beveled tactile switches, 53 yellow dome LEDs with 3-tier optical bloom, recessed green-yellow 2x16 `LM16255` LCD, left-hand Fatar `PITCH` (spring-return) and `MOD` (latching) wheels, and a 49-key `C2-C6` playable keybed with Y-axis velocity and vertical-drag aftertouch.
+- **Panoramic Virus Classic Keyboard (`1840 x 808`, resizable, aspect-locked):** Bright crimson-red powder-coated steel faceplate with deep-burgundy curved-tab section zones, integrated **`ANALOG UNISON`** ensemble module (`[UNISON]`, `[ANALOG 60%]` with right-click Model/Body/Vintage circuit menu, `VOICES`, `DETUNE`, `SPREAD`), oiled dark mahogany end cheeks and horizontal keybed rail, fluted satin-black knobs, 30 beveled tactile switches, yellow dome LEDs with 3-tier optical bloom, recessed green-yellow 2x16 `LM16255` LCD, left-hand `PITCH` (spring-return) and `MOD` (latching) wheels, and a 49-key `C2-C6` playable keybed with Y-axis velocity and vertical-drag aftertouch.
 - **Deep Edit & Silicon drawers:** Toggle `DEEP EDIT` for direct access to `185` Deep Edit controls (`217` verified OS 4.90 parameters total including the 32 front-panel knobs), the `3x6` Mod Matrix, Velocity modulation, and the 16-part Multi mixer (global `CTRL` menu items such as Pure Tuning remain accessible via the front-panel LCD), or `SILICON` for live `SAB 80C535` / `DSP56362` telemetry, `OUT 1/2/3` meters, and oscilloscope.
 - **Patch & Bank Browser:** Search, filter, and organize the bundled **`Alan M Bank A`** (128) and **`Alan M: Virus TI Classic`** (63) read-only banks (loaded into the live Single edit buffer without modifying RAM `A`/`B`), Banks `A-H`, `Multi`, and persistent user `.syx` banks (`Save` / `Save As` write to the currently selected user bank or default `User` bank). Import/export `.syx` Single patches and export the active Single (`A-H`) or `Multi` bank (128 dumps) or selected user bank as a `.zip` patch pack via **`Exp .zip`**.
 - **Controls & shortcuts:**
@@ -43,7 +43,7 @@ You can also drag and drop or use **`LOAD ROM`** (top bar or Settings) to load a
 
 ## Building from Source
 
-Requires CMake 3.22+, a C++17 compiler, and platform JUCE 8 dependencies (macOS 11.0+ deployment target). Pass `-DOPENAMVIRUSCLASSIC_JUCE_DIR=<path>` to reuse a local JUCE 8.0.9 checkout (otherwise CMake fetches it automatically). Pass `-DOPENAM_VIRUSCLASSIC_TRADEMARK_FREE=ON` to replace the front-panel wordmarks with `OPENAM | CLASSIC`.
+Requires CMake 3.22+, a C++17 compiler, and platform JUCE 8 dependencies (macOS 11.0+ deployment target). Pass `-DOPENAMVIRUSCLASSIC_JUCE_DIR=<path>` to reuse a local JUCE 8.0.9 checkout (otherwise CMake fetches it automatically).
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -61,7 +61,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 ## Licensing
 
-- Source code is licensed under the **Mozilla Public License 2.0** (`LICENSE`), written clean-room from hardware datasheets and the Access Virus manual (no GPL-3.0 `dsp56300`/`gearmulator` or MAME code).
+- Source code is licensed under the **Mozilla Public License 2.0** (`LICENSE`), written clean-room from hardware datasheets and the Virus Classic manual (no GPL-3.0 `dsp56300`/`gearmulator` or MAME code).
 - Embedded static fonts under `fonts/` are licensed under the SIL Open Font License 1.1 (`fonts/OFL-*.txt`).
 - Bundled preset banks under `presets/` are authored by Alan Marcero, separate from `roms/`; see [`presets/README.md`](presets/README.md).
 - The firmware files in `roms/` are excluded from the MPL-2.0 grant; see [`roms/README.md`](roms/README.md).

@@ -1,6 +1,6 @@
 # Bundled Preset Banks
 
-This directory contains original and translated Access Virus Classic (OS 4.90) Single Dump (`.syx`) patch banks by **Alan Marcero**, embedded into the plugin at build time (`VirusClassicPresets`) and featured as read-only banks at the top of the Patch Browser.
+This directory contains original and translated Virus Classic (OS 4.90) Single Dump (`.syx`) patch banks by **Alan Marcero**, embedded into the plugin at build time (`VirusClassicPresets`) and featured as read-only banks at the top of the Patch Browser.
 
 ## Files
 
@@ -28,4 +28,4 @@ This directory contains original and translated Access Virus Classic (OS 4.90) S
 
 ## Authorship & Licensing
 
-Both `.syx` files in this `presets/` directory are authored by **Alan Marcero** (© 2026 Alan Marcero). They are completely separate from the proprietary Access Music / Kemper GmbH OS 4.90 firmware and factory preset banks under `roms/` (see [`../roms/README.md`](../roms/README.md)).
+Both `.syx` files in this `presets/` directory are authored by **Alan Marcero** (© 2026 Alan Marcero). They are completely separate from the OS 4.90 firmware and factory preset banks under `roms/` (see [`../roms/README.md`](../roms/README.md)).

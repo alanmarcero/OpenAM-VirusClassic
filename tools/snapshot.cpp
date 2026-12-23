@@ -128,7 +128,7 @@ int runVerifyUi() {
     std::unique_ptr<OpenAMVirusClassicEditor> ed(static_cast<OpenAMVirusClassicEditor*>(proc.createEditor()));
     check(ed != nullptr, "Editor constructed");
     check(ed->getWantsKeyboardFocus(), "EDITOR_WANTS_KEYBOARD_FOCUS is true");
-    ed->setSize(1840, 760);
+    ed->setSize(static_cast<int>(virusclassic::ui::kBaseW), static_cast<int>(virusclassic::ui::kBaseH));
 
     const auto errs = ed->panel().verifyLayoutInvariants();
     for (const auto& e : errs)

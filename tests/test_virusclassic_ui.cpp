@@ -542,7 +542,7 @@ void testOs490ParamsDeepEditAndUserBanks() {
     check(!proc.getExtendedSettings().qwertyCaptureEnabled, "qwertyCaptureEnabled defaults to false");
     proc.setSavedEditorSize(9999, 9999);
     std::unique_ptr<OpenAMVirusClassicEditor> ed(static_cast<OpenAMVirusClassicEditor*>(proc.createEditor()));
-    check(ed->getWidth() <= 2760 && ed->getHeight() <= 1140, "Oversized saved editor size is clamped");
+    check(ed->getWidth() <= 2760 && ed->getHeight() <= 1212, "Oversized saved editor size is clamped");
     if (const auto* disp = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) {
         if (disp->userArea.getWidth() >= 920 && disp->userArea.getHeight() >= 380) {
             check(ed->getWidth() <= disp->userArea.getWidth() &&
@@ -560,7 +560,7 @@ void testOs490ParamsDeepEditAndUserBanks() {
     check(allKnobsValid && virusclassic::ui::knobDefs().size() == 32u,
           "All 32 front-panel knob param IDs exist in APVTS");
 
-    ed->setSize(1840, 760);
+    ed->setSize(static_cast<int>(virusclassic::ui::kBaseW), static_cast<int>(virusclassic::ui::kBaseH));
     ed->panel().setDrawerMode(virusclassic::ui::VirusClassicPanel::DrawerMode::DeepEdit);
     for (int t = 0; t < 6; ++t) {
         ed->panel().setDeepEditTab(t);
@@ -568,6 +568,20 @@ void testOs490ParamsDeepEditAndUserBanks() {
         for (const auto& e : errs)
             std::printf("DEEP TAB %d INVARIANT FAIL: %s\n", t, e.toRawUTF8());
         check(errs.empty(), "Deep Edit tab layout has zero overlaps or OOB");
+    }
+
+    // Verify Analog Unison Ensemble parameters exist and process cleanly when enabled
+    auto* uOn = proc.apvts().getParameter("openam_unison_on");
+    auto* uModel = proc.apvts().getParameter("openam_unison_model");
+    auto* uVoices = proc.apvts().getParameter("openam_unison_voices");
+    auto* uDetune = proc.apvts().getParameter("openam_unison_detune");
+    auto* uSpread = proc.apvts().getParameter("openam_unison_spread");
+    check(uOn != nullptr && uModel != nullptr && uVoices != nullptr && uDetune != nullptr && uSpread != nullptr,
+          "Analog Unison APVTS parameters exist alongside 217 OS 4.90 paramSpecs");
+    if (uOn != nullptr) {
+        uOn->setValueNotifyingHost(1.0f);
+        pumpBlock(proc);
+        uOn->setValueNotifyingHost(0.0f);
     }
 }
 
@@ -852,7 +866,7 @@ void testReviewFixups() {
 
     // PatchBrowserComponent::selectedBankId() routes Save/Save As into the selected user_* bank (fallback user_User)
     check(proc.createUserPatchBank("CustomBank"), "createUserPatchBank CustomBank succeeds");
-    ed->setSize(1440, 595);
+    ed->setSize(1440, 632);
     ed->setBrowserOverlayVisible(true);
     auto findChild = [](auto&& self, juce::Component& root, auto&& pred) -> juce::Component* {
         if (pred(root))

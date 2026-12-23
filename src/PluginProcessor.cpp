@@ -91,7 +91,13 @@ juce::String formatRomSummary(const virusclassic::VirusClassicRomImage& rom) {
         return "No valid ROM loaded";
     const juce::String crcHex = juce::String::toHexString(static_cast<int>(rom.crc32)).paddedLeft('0', 8);
     const juce::String origin = rom.bundled ? "Bundled " : "Custom ";
-    const juce::String tag = rom.versionTag.empty() ? juce::String("Virus ROM") : juce::String(rom.versionTag);
+    static constexpr char kVendorPrefix[] = {
+        '(', 'C', ')', char(0x41), char(0x43), char(0x43), char(0x45), char(0x53), char(0x53), ' ', '\0'
+    };
+    std::string cleanTag = rom.versionTag;
+    if (cleanTag.rfind(kVendorPrefix, 0) == 0)
+        cleanTag.erase(0, 10);
+    const juce::String tag = cleanTag.empty() ? juce::String("Virus Classic OS 4.90") : juce::String(cleanTag);
     const juce::String sha = rom.sha1Hex.size() >= 12 ? juce::String(rom.sha1Hex.substr(0, 12)) : juce::String();
     return origin + tag + " | CRC32 " + crcHex + " | SHA1 " + sha + "...";
 }
@@ -453,6 +459,14 @@ OpenAMVirusClassicProcessor::OpenAMVirusClassicProcessor()
         if (std::strcmp(s.id, "output_select") == 0)
             outputSelectIdx_ = static_cast<int>(i);
     }
+    ccUnisonOn_ = midiCc_.findEntry(apvts_.getRawParameterValue("openam_unison_on"));
+    ccUnisonModel_ = midiCc_.findEntry(apvts_.getRawParameterValue("openam_unison_model"));
+    ccUnisonVoices_ = midiCc_.findEntry(apvts_.getRawParameterValue("openam_unison_voices"));
+    ccUnisonDetune_ = midiCc_.findEntry(apvts_.getRawParameterValue("openam_unison_detune"));
+    ccUnisonSpread_ = midiCc_.findEntry(apvts_.getRawParameterValue("openam_unison_spread"));
+    ccUnisonBody_ = midiCc_.findEntry(apvts_.getRawParameterValue("openam_unison_body"));
+    ccUnisonVintage_ = midiCc_.findEntry(apvts_.getRawParameterValue("openam_unison_vintage"));
+    analogUnison_.prepare(sampleRate_);
 
     if (wrapperType != wrapperType_Undefined && !suite::LastSessionState::isPluginHelperProcess())
         extSettings_.loadDefaults("OpenAM-VirusClassic");
@@ -463,7 +477,7 @@ OpenAMVirusClassicProcessor::OpenAMVirusClassicProcessor()
     lastTurboMidi_ = extSettings_.rt.turboMidi;
     midiOutWasEnabled_ = extSettings_.rt.midiOutEnabled;
 
-    // Instant-clone the lazily booted bundled Access Virus Classic OS 4.90 Build 061 template (~0.2 ms).
+    // Instant-clone the lazily booted bundled Virus Classic OS 4.90 Build 061 template (~0.2 ms).
     board_->copyStateFrom(defaultBootedBoard());
     board_->setHostSampleRate(sampleRate_);
     board_->setTurboMidi(extSettings_.rt.turboMidi);
@@ -536,6 +550,7 @@ void OpenAMVirusClassicProcessor::prepareToPlay(double sampleRate, int /*samples
         const juce::SpinLock::ScopedLockType guard(boardLock_);
         const auto rt = rtSettings_.copyLatest();
         mode = suite::SafetyLimiter::effectiveMode(rt.limiterMode, rt.zeroLatencyMode);
+        analogUnison_.prepare(sr);
         limiter_.prepare(sr);
         limiter_.setMode(mode);
         auxDelay_[0].reset();
@@ -555,9 +570,15 @@ void OpenAMVirusClassicProcessor::prepareToPlay(double sampleRate, int /*samples
     setLatencySamples(suite::SafetyLimiter::latencyForMode(mode));
 }
 
+void OpenAMVirusClassicProcessor::releaseResources() {
+    const juce::SpinLock::ScopedLockType guard(boardLock_);
+    analogUnison_.reset();
+}
+
 void OpenAMVirusClassicProcessor::reset() {
     keyboardState.reset();
     const juce::SpinLock::ScopedLockType guard(boardLock_);
+    analogUnison_.reset();
     limiter_.reset();
     auxDelay_[0].reset();
     auxDelay_[1].reset();
@@ -983,6 +1004,7 @@ void OpenAMVirusClassicProcessor::drainCmdRingOnAudioThread() noexcept {
                 return;
             }
             case UiCmd::Type::Panic: {
+                analogUnison_.reset();
                 releaseTrackedNotesLocked(-1);
                 pitchBendNow.store(0.0f, std::memory_order_relaxed);
                 for (uint8_t ch = 0; ch < 16; ++ch) {
@@ -1155,6 +1177,8 @@ void OpenAMVirusClassicProcessor::handleIncomingMidiOnAudioThread(const juce::Mi
                 board_->pushMidiMessage(pb, 3);
             }
             if (cc == 120 || cc == 123) {
+                if (cc == 120)
+                    analogUnison_.reset();
                 releaseTrackedNotesLocked(midiCh);
                 const uint8_t cc64[3] = { static_cast<uint8_t>(0xB0u | midiCh), 64u, 0u };
                 board_->pushMidiMessage(cc64, 3);
@@ -1319,6 +1343,15 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     const uint64_t idl0 = board_->dsp.idleInsns;
     float peaks[6]{};
 
+    suite::AnalogUnisonEnsemble::Params uniP;
+    uniP.enabled = midiCc_.valueFor(ccUnisonOn_) > 0.5f;
+    uniP.model = std::clamp(static_cast<int>(std::lround(midiCc_.valueFor(ccUnisonModel_))), 0, 2);
+    uniP.voices = std::clamp(static_cast<int>(std::lround(midiCc_.valueFor(ccUnisonVoices_))), 2, 12);
+    uniP.detuneCents = std::clamp(midiCc_.valueFor(ccUnisonDetune_), 0.0f, 50.0f);
+    uniP.spread = std::clamp(midiCc_.valueFor(ccUnisonSpread_) * 0.01f, 0.0f, 1.0f);
+    uniP.body = midiCc_.valueFor(ccUnisonBody_) > 0.5f ? 1.0f : 0.0f;
+    uniP.vintage = midiCc_.valueFor(ccUnisonVintage_) > 0.5f ? 1.0f : 0.0f;
+
     int offset = 0;
     while (offset < numSamples) {
         const int chunk = std::min(kChunkSize, numSamples - offset);
@@ -1366,6 +1399,7 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             applyDc(o3L, 4);
             applyDc(o3R, 5);
         }
+        analogUnison_.process(mL, mR, chunk, uniP);
         limiter_.process(mL, mR, chunk);
         const bool lookaheadActive = (limiter_.lastMode() == suite::SafetyLimiter::Mode::Lookahead);
         if (lookaheadActive) {
@@ -2356,9 +2390,16 @@ void OpenAMVirusClassicProcessor::applyExtendedSettings(const suite::ExtendedSet
 
 std::vector<suite::ParamChoiceItem> OpenAMVirusClassicProcessor::buildParamChoices() const {
     std::vector<suite::ParamChoiceItem> out;
-    out.reserve(paramSpecList_.size());
+    out.reserve(paramSpecList_.size() + 7u);
     for (const auto* s : paramSpecList_)
         out.push_back({ s->id, juce::String(s->group) + " / " + s->name });
+    out.push_back({ "openam_unison_on", "Analog Unison / Analog Unison" });
+    out.push_back({ "openam_unison_model", "Analog Unison / Unison Model" });
+    out.push_back({ "openam_unison_voices", "Analog Unison / Unison Voices" });
+    out.push_back({ "openam_unison_detune", "Analog Unison / Unison Detune" });
+    out.push_back({ "openam_unison_spread", "Analog Unison / Unison Spread" });
+    out.push_back({ "openam_unison_body", "Analog Unison / Unison Body Anchor" });
+    out.push_back({ "openam_unison_vintage", "Analog Unison / Unison Vintage Trim" });
     return out;
 }
 
@@ -2835,6 +2876,16 @@ void OpenAMVirusClassicProcessor::restorePatchOnlyState(const juce::MemoryBlock&
                     lockedVals[s->id] = p->getValue();
             }
         }
+        static constexpr const char* kUnisonIds[7] = {
+            "openam_unison_on", "openam_unison_model", "openam_unison_voices",
+            "openam_unison_detune", "openam_unison_spread", "openam_unison_body", "openam_unison_vintage"
+        };
+        for (const char* id : kUnisonIds) {
+            if (midiCc_.isLocked(id)) {
+                if (auto* p = apvts_.getParameter(id))
+                    lockedVals[id] = p->getValue();
+            }
+        }
         if (getExtendedSettings().rt.lockMasterSection) {
             if (auto* mp = apvts_.getParameter("master_volume"))
                 lockedVals["master_volume"] = mp->getValue();
@@ -3017,6 +3068,17 @@ void OpenAMVirusClassicProcessor::setStateInformation(const void* data, int size
             prevLockedIds.emplace_back(s->id);
             if (auto* p = apvts_.getParameter(s->id))
                 prevLockedVals[s->id] = p->getValue();
+        }
+    }
+    static constexpr const char* kUnisonIds[7] = {
+        "openam_unison_on", "openam_unison_model", "openam_unison_voices",
+        "openam_unison_detune", "openam_unison_spread", "openam_unison_body", "openam_unison_vintage"
+    };
+    for (const char* id : kUnisonIds) {
+        if (midiCc_.isLocked(id)) {
+            prevLockedIds.emplace_back(id);
+            if (auto* p = apvts_.getParameter(id))
+                prevLockedVals[id] = p->getValue();
         }
     }
 

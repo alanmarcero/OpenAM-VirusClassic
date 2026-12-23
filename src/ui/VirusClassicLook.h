@@ -8,38 +8,49 @@
 
 namespace virusclassic::ui {
 
-// Calibrated 1840x760 (2.42:1) panoramic Access Virus Classic Keyboard geometry
+// Calibrated 1840x808 panoramic Virus Classic Keyboard geometry
 constexpr float kBaseW = 1840.0f;
-constexpr float kBaseH = 760.0f;
+constexpr float kBaseH = 808.0f;
 constexpr float kTopBarH = 34.0f;
 constexpr float kDrawerH = 276.0f;
 constexpr int kKeyLow = 36;  // C2
 constexpr int kKeyHigh = 84; // C6 (49 keys = 29 white + 20 black)
 constexpr int kNumWhiteKeys = 29;
 constexpr int kNumKnobs = 32;
+constexpr int kNumUnisonKnobs = 3;
 constexpr int kNumSwitches = 30;
 constexpr int kNumMatrixLeds = 51;
 constexpr float kKnobDiam = 56.0f;
+constexpr float kUnisonKnobDiam = 28.0f;
 constexpr float kSwitchW = 36.0f;
 constexpr float kSwitchH = 32.0f;
 
-// Shared panel region rectangles in 1840x760 logical units
+// Shared panel region rectangles in 1840x808 logical units
 namespace Rects {
-    inline juce::Rectangle<float> topBar()      { return { 0.0f,    0.0f,   1840.0f, 34.0f  }; }
-    inline juce::Rectangle<float> leftCheek()   { return { 0.0f,    34.0f,  38.0f,   726.0f }; }
-    inline juce::Rectangle<float> rightCheek()  { return { 1802.0f, 34.0f,  38.0f,   726.0f }; }
-    inline juce::Rectangle<float> controlDeck() { return { 38.0f,   34.0f,  1764.0f, 494.0f }; }
-    inline juce::Rectangle<float> woodRail()    { return { 38.0f,   528.0f, 1764.0f, 24.0f  }; }
-    inline juce::Rectangle<float> perfDeck()    { return { 38.0f,   552.0f, 1764.0f, 202.0f }; }
-    inline juce::Rectangle<float> wheelBay()    { return { 46.0f,   560.0f, 234.0f,  188.0f }; }
-    inline juce::Rectangle<float> pitchWheel()  { return { 86.0f,   584.0f, 50.0f,   132.0f }; }
-    inline juce::Rectangle<float> modWheel()    { return { 178.0f,  584.0f, 50.0f,   132.0f }; }
-    inline juce::Rectangle<float> keybed()      { return { 292.0f,  552.0f, 1500.0f, 196.0f }; }
-    inline juce::Rectangle<float> keybedFelt()  { return { 292.0f,  552.0f, 1500.0f, 8.0f   }; }
-    inline juce::Rectangle<float> bottomLip()   { return { 38.0f,   754.0f, 1764.0f, 6.0f   }; }
-    inline juce::Rectangle<float> lcdBezel()    { return { 462.0f,  296.0f, 318.0f,  88.0f  }; }
-    inline juce::Rectangle<float> lcdSurround() { return { 468.0f,  302.0f, 306.0f,  76.0f  }; }
-    inline juce::Rectangle<float> lcdGlass()    { return { 484.0f,  312.0f, 274.0f,  56.0f  }; }
+    inline juce::Rectangle<float> topBar()         { return { 0.0f,    0.0f,   1840.0f, 34.0f  }; }
+    inline juce::Rectangle<float> leftCheek()      { return { 0.0f,    34.0f,  38.0f,   774.0f }; }
+    inline juce::Rectangle<float> rightCheek()     { return { 1802.0f, 34.0f,  38.0f,   774.0f }; }
+    inline juce::Rectangle<float> controlDeck()    { return { 38.0f,   34.0f,  1764.0f, 542.0f }; }
+    inline juce::Rectangle<float> archPlaque()     { return { 182.0f,  526.0f, 892.0f,  40.0f  }; }
+    inline juce::Rectangle<float> unisonZone()     { return { 1088.0f, 524.0f, 692.0f,  44.0f  }; }
+    inline juce::Rectangle<float> unisonOnBtn()    { return { 1232.0f, 533.0f, 68.0f,   26.0f  }; }
+    inline juce::Rectangle<float> unisonModelBtn() { return { 1308.0f, 533.0f, 104.0f,  26.0f  }; }
+    inline juce::Point<float> unisonLedPos()       { return { 1104.0f, 546.0f }; }
+    inline juce::Point<float> unisonKnobCenter(int idx) {
+        static constexpr float kCx[3] = { 1440.0f, 1550.0f, 1664.0f };
+        return { kCx[idx < 0 ? 0 : (idx > 2 ? 2 : idx)], 546.0f };
+    }
+    inline juce::Rectangle<float> woodRail()       { return { 38.0f,   576.0f, 1764.0f, 24.0f  }; }
+    inline juce::Rectangle<float> perfDeck()       { return { 38.0f,   600.0f, 1764.0f, 202.0f }; }
+    inline juce::Rectangle<float> wheelBay()       { return { 46.0f,   608.0f, 234.0f,  188.0f }; }
+    inline juce::Rectangle<float> pitchWheel()     { return { 86.0f,   632.0f, 50.0f,   132.0f }; }
+    inline juce::Rectangle<float> modWheel()       { return { 178.0f,  632.0f, 50.0f,   132.0f }; }
+    inline juce::Rectangle<float> keybed()         { return { 292.0f,  600.0f, 1500.0f, 196.0f }; }
+    inline juce::Rectangle<float> keybedFelt()     { return { 292.0f,  600.0f, 1500.0f, 8.0f   }; }
+    inline juce::Rectangle<float> bottomLip()      { return { 38.0f,   802.0f, 1764.0f, 6.0f   }; }
+    inline juce::Rectangle<float> lcdBezel()       { return { 462.0f,  296.0f, 318.0f,  88.0f  }; }
+    inline juce::Rectangle<float> lcdSurround()    { return { 468.0f,  302.0f, 306.0f,  76.0f  }; }
+    inline juce::Rectangle<float> lcdGlass()       { return { 484.0f,  312.0f, 274.0f,  56.0f  }; }
 } // namespace Rects
 
 // Unified 11 o'clock studio light direction (45 deg elevation)
@@ -47,7 +58,7 @@ constexpr float kLightX = -0.354f;
 constexpr float kLightY = -0.612f;
 constexpr float kLightZ =  0.707f;
 
-// Calibrated 2003/2004 Access Virus Classic + 1999 Virus kb palette
+// Calibrated 2003/2004 Virus Classic + 1999 Virus kb palette
 namespace Palette {
     inline const juce::Colour kTopBarBg      { 0xFF121317u };
     inline const juce::Colour kTopBarSurface { 0xFF1C1E24u };

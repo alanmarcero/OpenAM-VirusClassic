@@ -105,15 +105,19 @@ private:
     void repaintKnob(int knobIdx);
     void repaintSwitch(int switchIdx);
     void paintTopBar(juce::Graphics& g);
+    void paintUnisonZone(juce::Graphics& g);
     void paintDrawer(juce::Graphics& g, float physicalScale, juce::Rectangle<float> clip);
     void paintSiliconInspector(juce::Graphics& g, juce::Rectangle<float> area, juce::Rectangle<float> clip);
     void buildTopBarControls();
     void rebuildDeepEditCards();
     void showRomMenu();
+    void showUnisonModelMenu();
     void updateHover(juce::Point<float> pt);
     void updateTopBarReadouts();
     int hitTestKnob(juce::Point<float> pt) const noexcept;
+    int hitTestUnisonKnob(juce::Point<float> pt) const noexcept;
     int hitTestSwitch(juce::Point<float> pt) const noexcept;
+    static const char* unisonKnobParamId(int idx) noexcept;
     void resolveKnobTargets(int knobIdx, const char*& primaryId, const char*& secondaryId) const noexcept;
     float paramNormEffective(const char* paramId) const noexcept;
     float knobNormValue(int knobIdx) const noexcept;
@@ -168,8 +172,12 @@ private:
 
     // Interactive panel drag state
     int hoverKnob_ = -1;
+    int hoverUnisonKnob_ = -1;
+    bool hoverUnisonOn_ = false;
+    bool hoverUnisonModel_ = false;
     int hoverSwitch_ = -1;
     int dragKnob_ = -1;
+    int dragUnisonKnob_ = -1;
     const char* activePrimaryId_ = nullptr;
     const char* activeSecondaryId_ = nullptr;
     float dragKnobStartY_ = 0.0f;
@@ -182,6 +190,9 @@ private:
     float wheelDragStartVal_ = 0.0f;
     int mouseKeyNote_ = -1;
     std::array<float, kNumKnobs> lastKnobNorm_{};
+    std::array<float, kNumUnisonKnobs> lastUnisonNorm_{};
+    bool lastUnisonOn_ = false;
+    int lastUnisonModel_ = -1;
     int lastLearningKnob_ = -1;
     uint32_t lastSwitchDownMask_ = 0u;
     std::array<bool, 128> qwertyHeld_{};

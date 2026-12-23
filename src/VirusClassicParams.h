@@ -486,6 +486,29 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout
 
     for (const auto& gName : order)
         layout.add(std::move(groups[gName]));
+
+    auto unisonGroup = std::make_unique<juce::AudioProcessorParameterGroup>(
+        "analog_unison", "Analog Unison", " | ");
+    unisonGroup->addChild(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "openam_unison_on", 1 }, "Analog Unison", false));
+    unisonGroup->addChild(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ "openam_unison_model", 1 }, "Unison Model",
+        juce::StringArray{ "Classic", "Analog 60%", "Analog Full" }, 1));
+    unisonGroup->addChild(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{ "openam_unison_voices", 1 }, "Unison Voices", 2, 12, 4));
+    unisonGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "openam_unison_detune", 1 }, "Unison Detune",
+        juce::NormalisableRange<float>(0.0f, 50.0f, 0.1f), 14.0f,
+        juce::AudioParameterFloatAttributes().withLabel("ct")));
+    unisonGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "openam_unison_spread", 1 }, "Unison Spread",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 75.0f,
+        juce::AudioParameterFloatAttributes().withLabel("%")));
+    unisonGroup->addChild(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "openam_unison_body", 1 }, "Unison Body Anchor", true));
+    unisonGroup->addChild(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "openam_unison_vintage", 1 }, "Unison Vintage Trim", true));
+    layout.add(std::move(unisonGroup));
     return layout;
 }
 
@@ -499,8 +522,8 @@ inline bool isVirusParamChangeSysex(const uint8_t* data, size_t size) noexcept {
             data[6] == static_cast<uint8_t>(ParamPage::PageC));
 }
 
-// Build an 11-byte Access Virus SysEx parameter change (F0 00 20 33 01 <dev> <page> <part> <param> <val> F7).
-// Access Virus B/Classic protocol uses header F0 00 20 33 01 <devId=0x10 omni> <cmd> ...
+// Build an 11-byte Virus SysEx parameter change (F0 00 20 33 01 <dev> <page> <part> <param> <val> F7).
+// Virus B/Classic protocol uses header F0 00 20 33 01 <devId=0x10 omni> <cmd> ...
 inline int buildParamChangeSysex(ParamPage page, uint8_t part, uint8_t param, uint8_t value, uint8_t out[11]) noexcept {
     if (out == nullptr || (page != ParamPage::PageA && page != ParamPage::PageB && page != ParamPage::PageC))
         return 0;
@@ -525,7 +548,7 @@ inline uint8_t computeSingleDumpChecksum(const uint8_t frame267[267]) noexcept {
     return static_cast<uint8_t>(sum & 0x7Fu);
 }
 
-// Build a 267-byte Access Virus SysEx dump frame (0x10=Single, 0x11=Multi) with checksum.
+// Build a 267-byte Virus SysEx dump frame (0x10=Single, 0x11=Multi) with checksum.
 inline std::vector<uint8_t> buildDumpSysex(uint8_t cmdByte, uint8_t bankByte, uint8_t program,
                                            const uint8_t data256[256]) {
     if (data256 == nullptr)
@@ -547,17 +570,17 @@ inline std::vector<uint8_t> buildDumpSysex(uint8_t cmdByte, uint8_t bankByte, ui
     return out;
 }
 
-// Build a 267-byte Access Virus Single Dump preserving byte[0] (0x07 for OS 4.90) and all reserved bytes.
+// Build a 267-byte Virus Single Dump preserving byte[0] (0x07 for OS 4.90) and all reserved bytes.
 inline std::vector<uint8_t> buildSingleDumpSysex(uint8_t bankByte, uint8_t program, const uint8_t data256[256]) {
     return buildDumpSysex(0x10u, bankByte, program, data256);
 }
 
-// Build a 267-byte Access Virus Multi Dump (cmd 0x11; bank 0x00=edit, 0x01=Multi RAM bank).
+// Build a 267-byte Virus Multi Dump (cmd 0x11; bank 0x00=edit, 0x01=Multi RAM bank).
 inline std::vector<uint8_t> buildMultiDumpSysex(uint8_t bankByte, uint8_t program, const uint8_t data256[256]) {
     return buildDumpSysex(0x11u, bankByte, program, data256);
 }
 
-// Extract one or more 267-byte Access Virus Single dumps (including Virus A/B ver <= 0x07) with checksum validation.
+// Extract one or more 267-byte Virus Single dumps (including Virus A/B ver <= 0x07) with checksum validation.
 inline std::vector<ParsedSingleDump> parseSingleDumpsWithAddressFromSysex(const uint8_t* data, size_t size) {
     std::vector<ParsedSingleDump> dumps;
     if (data == nullptr || size < 267u)

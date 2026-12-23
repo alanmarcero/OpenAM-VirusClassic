@@ -314,6 +314,7 @@ VirusClassicPanel::VirusClassicPanel(OpenAMVirusClassicProcessor& processor, Cal
     setLookAndFeel(&laf_);
     setWantsKeyboardFocus(false);
     lastKnobNorm_.fill(-1.0f);
+    lastUnisonNorm_.fill(-1.0f);
     buildTopBarControls();
     for (int i = 0; i < 6; ++i) {
         deepTabBtns_[static_cast<size_t>(i)].setButtonText(kDeepTabNames[i]);
@@ -926,6 +927,21 @@ void VirusClassicPanel::timerCallback() {
         }
     }
 
+    const bool uniOn = processor_.midiCc().valueFor("openam_unison_on") > 0.5f;
+    const int uniModel = std::clamp(juce::roundToInt(processor_.midiCc().valueFor("openam_unison_model")), 0, 2);
+    bool uniDirty = (uniOn != lastUnisonOn_) || (uniModel != lastUnisonModel_);
+    lastUnisonOn_ = uniOn;
+    lastUnisonModel_ = uniModel;
+    for (int i = 0; i < kNumUnisonKnobs; ++i) {
+        const float uNorm = paramNormEffective(unisonKnobParamId(i));
+        if (std::abs(uNorm - lastUnisonNorm_[static_cast<size_t>(i)]) > 0.0005f) {
+            lastUnisonNorm_[static_cast<size_t>(i)] = uNorm;
+            uniDirty = true;
+        }
+    }
+    if (uniDirty)
+        repaintRect(Rects::unisonZone().expanded(8.0f));
+
     const auto next = processor_.captureUiSnapshot(false);
     processor_.syncLiveEditBufferToApvts(next);
     if (drawerMode_ == DrawerMode::DeepEdit)
@@ -1373,6 +1389,10 @@ void VirusClassicPanel::paint(juce::Graphics& g) {
     if (clip.intersects(ledDirtyRect(l2.x, l2.y, 4.3f)))
         drawYellowLed(g, l2.x, l2.y, 4.3f, effectiveLfoLed(snap_.lfo2LedPwm, reducedMotion_));
 
+    // 4b. Front-panel ANALOG UNISON module (yellow dome LED, UNISON + Model switches, 3 fluted knobs)
+    if (clip.intersects(Rects::unisonZone().expanded(8.0f)))
+        paintUnisonZone(g);
+
     // 5. Left-hand Virus kb Fatar PITCH & MOD ribbed wheels
     if (clip.intersects(wheelDirtyRect(Rects::pitchWheel()))) {
         const float pitchNorm = std::clamp(0.5f + 0.5f * snap_.pitchBend, 0.0f, 1.0f);
@@ -1427,6 +1447,120 @@ void VirusClassicPanel::resized() {
         initBtn_.setBounds(static_cast<int>(kBaseW) - 188, ty, 64, 24);
         randomBtn_.setBounds(static_cast<int>(kBaseW) - 118, ty, 70, 24);
     }
+}
+
+const char* VirusClassicPanel::unisonKnobParamId(int idx) noexcept {
+    static constexpr const char* kIds[3] = {
+        "openam_unison_voices", "openam_unison_detune", "openam_unison_spread"
+    };
+    return (idx >= 0 && idx < 3) ? kIds[idx] : "openam_unison_voices";
+}
+
+int VirusClassicPanel::hitTestUnisonKnob(juce::Point<float> pt) const noexcept {
+    const float hitR2 = (0.5f * kUnisonKnobDiam + 5.0f) * (0.5f * kUnisonKnobDiam + 5.0f);
+    for (int i = 0; i < kNumUnisonKnobs; ++i) {
+        const auto c = Rects::unisonKnobCenter(i);
+        const float dx = pt.x - c.x;
+        const float dy = pt.y - c.y;
+        if (dx * dx + dy * dy <= hitR2)
+            return i;
+    }
+    return -1;
+}
+
+void VirusClassicPanel::paintUnisonZone(juce::Graphics& g) {
+    const bool uniOn = processor_.midiCc().valueFor("openam_unison_on") > 0.5f;
+    const int modelIdx = std::clamp(juce::roundToInt(processor_.midiCc().valueFor("openam_unison_model")), 0, 2);
+    static constexpr const char* kModelNames[3] = { "CLASSIC", "ANALOG 60%", "ANALOG FULL" };
+
+    const auto ledPos = Rects::unisonLedPos();
+    drawYellowLed(g, ledPos.x, ledPos.y, 3.9f, uniOn ? 1.0f : 0.0f);
+
+    auto drawPillBtn = [&](juce::Rectangle<float> r, const char* text, bool active, bool hovered) {
+        g.setColour(Palette::kBtnWell);
+        g.fillRoundedRectangle(r.expanded(1.2f), 3.4f);
+        juce::Colour top = active ? Palette::kRedLit : (hovered ? Palette::kBtnTop.brighter(0.16f) : Palette::kBtnTop);
+        juce::Colour bot = active ? Palette::kRedShade : Palette::kBtnMid;
+        juce::ColourGradient bg(top, r.getX(), r.getY(), bot, r.getX(), r.getBottom(), false);
+        g.setGradientFill(bg);
+        g.fillRoundedRectangle(r, 2.8f);
+        g.setColour(active ? Palette::kLedAura.withAlpha(0.75f) : juce::Colours::white.withAlpha(hovered ? 0.30f : 0.14f));
+        g.drawRoundedRectangle(r.reduced(0.5f), 2.6f, 0.9f);
+        g.setColour(active ? Palette::kInkWhite : Palette::kInkSoft.withAlpha(0.92f));
+        g.setFont(fonts_.cond(9.8f));
+        g.drawText(text, r, juce::Justification::centred, false);
+    };
+
+    drawPillBtn(Rects::unisonOnBtn(), "UNISON", uniOn, hoverUnisonOn_);
+    drawPillBtn(Rects::unisonModelBtn(), kModelNames[modelIdx], uniOn && modelIdx > 0, hoverUnisonModel_);
+
+    static constexpr const char* kLabels[3] = { "VOICES", "DETUNE", "SPREAD" };
+    const bool anyLearning = processor_.midiCc().isLearning();
+    const int voices = std::clamp(juce::roundToInt(processor_.midiCc().valueFor("openam_unison_voices")), 2, 12);
+    const float detune = std::clamp(processor_.midiCc().valueFor("openam_unison_detune"), 0.0f, 50.0f);
+    const int spread = std::clamp(juce::roundToInt(processor_.midiCc().valueFor("openam_unison_spread")), 0, 100);
+    const juce::String vals[3] = {
+        juce::String(voices) + " V",
+        juce::String(detune, 1) + " ct",
+        juce::String(spread) + "%"
+    };
+
+    for (int i = 0; i < kNumUnisonKnobs; ++i) {
+        const char* pid = unisonKnobParamId(i);
+        const auto c = Rects::unisonKnobCenter(i);
+        const bool learning = anyLearning && processor_.midiCc().isLearning(pid);
+        drawFlutedKnob(g, c.x, c.y, kUnisonKnobDiam, paramNormEffective(pid),
+                       i == hoverUnisonKnob_, learning || i == dragUnisonKnob_);
+        const juce::Rectangle<float> tx(c.x + 18.0f, c.y - 13.0f, 66.0f, 26.0f);
+        g.setColour(Palette::kInkSoft.withAlpha(0.86f));
+        g.setFont(fonts_.cond(8.8f));
+        g.drawText(kLabels[i], tx.withHeight(12.0f), juce::Justification::centredLeft, false);
+        g.setColour(uniOn ? Palette::kLedCore : Palette::kInkWhite.withAlpha(0.88f));
+        g.setFont(fonts_.code(9.6f));
+        g.drawText(vals[i], tx.withTrimmedTop(12.0f), juce::Justification::centredLeft, false);
+    }
+}
+
+void VirusClassicPanel::showUnisonModelMenu() {
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&laf_);
+    const int curModel = std::clamp(juce::roundToInt(processor_.midiCc().valueFor("openam_unison_model")), 0, 2);
+    const bool bodyOn = processor_.midiCc().valueFor("openam_unison_body") > 0.5f;
+    const bool vintageOn = processor_.midiCc().valueFor("openam_unison_vintage") > 0.5f;
+
+    menu.addSectionHeader("ANALOG UNISON CIRCUIT");
+    menu.addItem(1, "Classic Digital Stack", true, curModel == 0);
+    menu.addItem(2, "Analog Ensemble (60% Calibrated)", true, curModel == 1);
+    menu.addItem(3, "Analog Ensemble (100% Full Drift)", true, curModel == 2);
+    menu.addSeparator();
+    menu.addItem(10, "Fundamental Body Anchor (< 210 Hz)", true, bodyOn);
+    menu.addItem(11, "Vintage Card Drift & Trim", true, vintageOn);
+
+    const auto localBtn = Rects::unisonModelBtn().toNearestInt();
+    const auto screenArea = localAreaToGlobal(localBtn);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetScreenArea(screenArea).withDeletionCheck(*this),
+        [this, safe = juce::Component::SafePointer<VirusClassicPanel>(this)](int sel) {
+            if (safe == nullptr || sel == 0)
+                return;
+            if (sel >= 1 && sel <= 3) {
+                if (auto* p = processor_.apvts().getParameter("openam_unison_model")) {
+                    p->beginChangeGesture();
+                    p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(sel - 1)));
+                    p->endChangeGesture();
+                    processor_.pushUndoSnapshot("openam_unison_model");
+                }
+            } else if (sel == 10 || sel == 11) {
+                const char* id = (sel == 10) ? "openam_unison_body" : "openam_unison_vintage";
+                if (auto* p = processor_.apvts().getParameter(id)) {
+                    p->beginChangeGesture();
+                    p->setValueNotifyingHost(p->getValue() > 0.5f ? 0.0f : 1.0f);
+                    p->endChangeGesture();
+                    processor_.pushUndoSnapshot(id);
+                }
+            }
+            repaintRect(Rects::unisonZone().expanded(8.0f));
+        });
 }
 
 int VirusClassicPanel::hitTestKnob(juce::Point<float> pt) const noexcept {
@@ -1524,9 +1658,10 @@ void VirusClassicPanel::applyKnobNormValue(int knobIdx, float norm01,
 }
 
 void VirusClassicPanel::endActiveKnobDrag(bool pushUndo) {
-    if (dragKnob_ < 0)
+    if (dragKnob_ < 0 && dragUnisonKnob_ < 0)
         return;
     const int prevKnob = dragKnob_;
+    const int prevUni = dragUnisonKnob_;
     if (knobGestureOpen_) {
         if (activePrimaryId_ != nullptr) {
             if (auto* p = processor_.apvts().getParameter(activePrimaryId_))
@@ -1541,9 +1676,13 @@ void VirusClassicPanel::endActiveKnobDrag(bool pushUndo) {
     }
     knobGestureOpen_ = false;
     dragKnob_ = -1;
+    dragUnisonKnob_ = -1;
     activePrimaryId_ = nullptr;
     activeSecondaryId_ = nullptr;
-    repaintKnob(prevKnob);
+    if (prevKnob >= 0)
+        repaintKnob(prevKnob);
+    if (prevUni >= 0)
+        repaintRect(Rects::unisonZone().expanded(8.0f));
 }
 
 void VirusClassicPanel::syncDeepDrawerCcVisuals() {
@@ -1569,12 +1708,20 @@ void VirusClassicPanel::syncDeepDrawerCcVisuals() {
 
 void VirusClassicPanel::updateHover(juce::Point<float> pt) {
     const int hk = hitTestKnob(pt);
-    const int hs = (hk < 0) ? hitTestSwitch(pt) : -1;
-    if (hk == hoverKnob_ && hs == hoverSwitch_)
+    const int hu = (hk < 0) ? hitTestUnisonKnob(pt) : -1;
+    const bool huOn = (hk < 0 && hu < 0) && Rects::unisonOnBtn().contains(pt);
+    const bool huMod = (hk < 0 && hu < 0 && !huOn) && Rects::unisonModelBtn().contains(pt);
+    const int hs = (hk < 0 && hu < 0 && !huOn && !huMod) ? hitTestSwitch(pt) : -1;
+    if (hk == hoverKnob_ && hu == hoverUnisonKnob_ && huOn == hoverUnisonOn_ &&
+        huMod == hoverUnisonModel_ && hs == hoverSwitch_)
         return;
     const int prevKnob = hoverKnob_;
     const int prevSwitch = hoverSwitch_;
+    const bool uniHoverChanged = (hu != hoverUnisonKnob_) || (huOn != hoverUnisonOn_) || (huMod != hoverUnisonModel_);
     hoverKnob_ = hk;
+    hoverUnisonKnob_ = hu;
+    hoverUnisonOn_ = huOn;
+    hoverUnisonModel_ = huMod;
     hoverSwitch_ = hs;
     if (hk >= 0) {
         const char* primaryId = nullptr;
@@ -1592,17 +1739,28 @@ void VirusClassicPanel::updateHover(juce::Point<float> pt) {
         if (cc >= 0)
             tip += " [CC " + juce::String(cc) + "]";
         setTooltip(tip);
-    }
-    if (hk < 0 && hs >= 0) {
+    } else if (hu >= 0) {
+        const char* pid = unisonKnobParamId(hu);
+        juce::String tip;
+        if (const auto* param = processor_.apvts().getParameter(pid))
+            tip = param->getName(64) + ": " + param->getText(paramNormEffective(pid), 32);
+        setTooltip(tip);
+    } else if (huOn) {
+        setTooltip("Analog Unison Ensemble On/Off (right-click for Lock / CC Learn)");
+    } else if (huMod) {
+        setTooltip("Click to cycle Unison Model; right-click for Body Anchor & Vintage Trim options");
+    } else if (hs >= 0) {
         const auto& sd = switchDefs()[static_cast<size_t>(hs)];
         setTooltip(sd.label[0] != '\0' ? juce::String(sd.label) : juce::String(sd.capText));
-    }
-    if (hk < 0 && hs < 0)
+    } else {
         setTooltip({});
+    }
     repaintKnob(prevKnob);
     repaintKnob(hoverKnob_);
     repaintSwitch(prevSwitch);
     repaintSwitch(hoverSwitch_);
+    if (uniHoverChanged)
+        repaintRect(Rects::unisonZone().expanded(8.0f));
 }
 
 void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
@@ -1639,6 +1797,58 @@ void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
         dragKnobStartY_ = pt.y;
         dragKnobStartNorm_ = knobNormValue(ki);
         repaintKnob(ki);
+        return;
+    }
+
+    const int ui = hitTestUnisonKnob(pt);
+    if (ui >= 0) {
+        const char* pid = unisonKnobParamId(ui);
+        if (isMenuTrigger(e)) {
+            showParamContextMenu(pid, e.getScreenPosition());
+            return;
+        }
+        endActiveKnobDrag(false);
+        activePrimaryId_ = pid;
+        activeSecondaryId_ = nullptr;
+        if (auto* p = processor_.apvts().getParameter(activePrimaryId_)) {
+            p->beginChangeGesture();
+            knobGestureOpen_ = true;
+        }
+        dragUnisonKnob_ = ui;
+        dragKnobStartY_ = pt.y;
+        dragKnobStartNorm_ = paramNormEffective(pid);
+        repaintRect(Rects::unisonZone().expanded(8.0f));
+        return;
+    }
+
+    if (Rects::unisonOnBtn().contains(pt)) {
+        if (isMenuTrigger(e)) {
+            showParamContextMenu("openam_unison_on", e.getScreenPosition());
+            return;
+        }
+        if (auto* p = processor_.apvts().getParameter("openam_unison_on")) {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->getValue() > 0.5f ? 0.0f : 1.0f);
+            p->endChangeGesture();
+            processor_.pushUndoSnapshot("openam_unison_on");
+            repaintRect(Rects::unisonZone().expanded(8.0f));
+        }
+        return;
+    }
+
+    if (Rects::unisonModelBtn().contains(pt)) {
+        if (isMenuTrigger(e)) {
+            showUnisonModelMenu();
+            return;
+        }
+        if (auto* p = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts().getParameter("openam_unison_model"))) {
+            const int next = (p->getIndex() + 1) % 3;
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(next)));
+            p->endChangeGesture();
+            processor_.pushUndoSnapshot("openam_unison_model");
+            repaintRect(Rects::unisonZone().expanded(8.0f));
+        }
         return;
     }
 
@@ -1690,6 +1900,15 @@ void VirusClassicPanel::mouseDrag(const juce::MouseEvent& e) {
         applyKnobNormValue(dragKnob_, next, activePrimaryId_, activeSecondaryId_);
         return;
     }
+    if (dragUnisonKnob_ >= 0 && activePrimaryId_ != nullptr) {
+        const float sens = e.mods.isShiftDown() ? 0.001f : 0.005f;
+        const float next = std::clamp(dragKnobStartNorm_ + (dragKnobStartY_ - pt.y) * sens, 0.0f, 1.0f);
+        if (auto* p = processor_.apvts().getParameter(activePrimaryId_))
+            p->setValueNotifyingHost(next);
+        lastUnisonNorm_[static_cast<size_t>(dragUnisonKnob_)] = paramNormEffective(activePrimaryId_);
+        repaintRect(Rects::unisonZone().expanded(8.0f));
+        return;
+    }
     if (draggingPitch_) {
         const float sens = e.mods.isShiftDown() ? 0.004f : 0.015f;
         const float next = std::clamp(wheelDragStartVal_ + (wheelDragStartY_ - pt.y) * sens, -1.0f, 1.0f);
@@ -1724,7 +1943,7 @@ void VirusClassicPanel::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void VirusClassicPanel::mouseUp(const juce::MouseEvent&) {
-    if (dragKnob_ >= 0)
+    if (dragKnob_ >= 0 || dragUnisonKnob_ >= 0)
         endActiveKnobDrag(true);
     if (pressedSwitch_ >= 0) {
         const int prevSwitch = pressedSwitch_;
@@ -1775,6 +1994,19 @@ void VirusClassicPanel::mouseDoubleClick(const juce::MouseEvent& e) {
         }
         return;
     }
+    const int ui = hitTestUnisonKnob(pt);
+    if (ui >= 0) {
+        endActiveKnobDrag(false);
+        const char* pid = unisonKnobParamId(ui);
+        if (auto* p = processor_.apvts().getParameter(pid)) {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->getDefaultValue());
+            p->endChangeGesture();
+            processor_.pushUndoSnapshot(pid);
+            repaintRect(Rects::unisonZone().expanded(8.0f));
+        }
+        return;
+    }
     if (Rects::pitchWheel().expanded(6.0f).contains(pt)) {
         snap_.pitchBend = 0.0f;
         processor_.sendUiPitchWheel(0.0f, 0);
@@ -1793,19 +2025,25 @@ void VirusClassicPanel::mouseMove(const juce::MouseEvent& e) {
 }
 
 void VirusClassicPanel::mouseExit(const juce::MouseEvent&) {
-    if (hoverKnob_ >= 0 || hoverSwitch_ >= 0) {
+    if (hoverKnob_ >= 0 || hoverSwitch_ >= 0 || hoverUnisonKnob_ >= 0 || hoverUnisonOn_ || hoverUnisonModel_) {
         const int prevKnob = hoverKnob_;
         const int prevSwitch = hoverSwitch_;
+        const bool hadUni = (hoverUnisonKnob_ >= 0 || hoverUnisonOn_ || hoverUnisonModel_);
         hoverKnob_ = -1;
+        hoverUnisonKnob_ = -1;
+        hoverUnisonOn_ = false;
+        hoverUnisonModel_ = false;
         hoverSwitch_ = -1;
         setTooltip({});
         repaintKnob(prevKnob);
         repaintSwitch(prevSwitch);
+        if (hadUni)
+            repaintRect(Rects::unisonZone().expanded(8.0f));
     }
 }
 
 void VirusClassicPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
-    if (!scrollWheelEnabled_ || std::abs(wheel.deltaY) < 1e-4f || dragKnob_ >= 0)
+    if (!scrollWheelEnabled_ || std::abs(wheel.deltaY) < 1e-4f || dragKnob_ >= 0 || dragUnisonKnob_ >= 0)
         return;
     const auto pt = e.position;
     // PITCH wheel intentionally ignores scroll wheel per spring-return contract
@@ -1816,6 +2054,19 @@ void VirusClassicPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::Mo
         snap_.modWheel = std::clamp(snap_.modWheel + step, 0.0f, 1.0f);
         processor_.sendUiModWheel(snap_.modWheel, 0);
         repaintRect(wheelDirtyRect(Rects::modWheel()));
+        return;
+    }
+    const int ui = hitTestUnisonKnob(pt);
+    if (ui >= 0) {
+        const char* pid = unisonKnobParamId(ui);
+        if (auto* p = processor_.apvts().getParameter(pid)) {
+            const float step = (wheel.deltaY > 0.0f ? 1.0f : -1.0f) * (e.mods.isShiftDown() ? 0.01f : 0.05f);
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(std::clamp(paramNormEffective(pid) + step, 0.0f, 1.0f));
+            p->endChangeGesture();
+            processor_.pushUndoSnapshot(pid);
+            repaintRect(Rects::unisonZone().expanded(8.0f));
+        }
         return;
     }
     const int ki = hitTestKnob(pt);
@@ -1970,6 +2221,33 @@ std::vector<juce::String> VirusClassicPanel::verifyLayoutInvariants() const {
             const juce::Rectangle<float> zj(zones[j].x, zones[j].y, zones[j].w, zones[j].h);
             if (zi.intersects(zj))
                 errs.emplace_back("Zone overlap: " + juce::String(zones[i].title) + " vs " + zones[j].title);
+        }
+    }
+
+    const auto plaque = Rects::archPlaque();
+    const auto uz = Rects::unisonZone();
+    if (!deck.contains(plaque) || !deck.contains(uz))
+        errs.emplace_back("Unison deck OOB");
+    if (plaque.intersects(uz) || plaque.intersects(lcd) || uz.intersects(lcd))
+        errs.emplace_back("Unison deck intersects plaque or LCD");
+    for (size_t i = 0; i < zones.size(); ++i) {
+        const juce::Rectangle<float> zi(zones[i].x, zones[i].y, zones[i].w, zones[i].h);
+        if (zi.intersects(plaque) || zi.intersects(uz))
+            errs.emplace_back("Zone overlaps Unison deck: " + juce::String(zones[i].title));
+    }
+    const juce::Rectangle<float> uniItems[5] = {
+        Rects::unisonOnBtn(),
+        Rects::unisonModelBtn(),
+        juce::Rectangle<float>(kUnisonKnobDiam, kUnisonKnobDiam).withCentre(Rects::unisonKnobCenter(0)),
+        juce::Rectangle<float>(kUnisonKnobDiam, kUnisonKnobDiam).withCentre(Rects::unisonKnobCenter(1)),
+        juce::Rectangle<float>(kUnisonKnobDiam, kUnisonKnobDiam).withCentre(Rects::unisonKnobCenter(2))
+    };
+    for (size_t i = 0; i < 5; ++i) {
+        if (!uz.contains(uniItems[i]))
+            errs.emplace_back("Unison control OOB idx=" + juce::String(static_cast<int>(i)));
+        for (size_t j = i + 1; j < 5; ++j) {
+            if (uniItems[i].intersects(uniItems[j]))
+                errs.emplace_back("Unison control overlap idx=" + juce::String(static_cast<int>(i)));
         }
     }
 

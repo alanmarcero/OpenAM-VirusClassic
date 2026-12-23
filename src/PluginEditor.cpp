@@ -41,7 +41,7 @@ OpenAMVirusClassicEditor::OpenAMVirusClassicEditor(OpenAMVirusClassicProcessor& 
       processor_(processor),
       panel_(processor, makePanelCallbacks()) {
     setTitle("OpenAM-VirusClassic");
-    setDescription("Hardware-emulated Access Virus Classic Keyboard (OS 4.90 Build 061)");
+    setDescription("Hardware-emulated Virus Classic Keyboard (OS 4.90 Build 061)");
     setWantsKeyboardFocus(true);
     setOpaque(true);
 
@@ -209,7 +209,7 @@ void OpenAMVirusClassicEditor::promptLoadRomPair() {
 
 void OpenAMVirusClassicEditor::promptImportSyx() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Import Access Virus Classic SysEx (.syx)", juce::File(), "*.syx");
+        "Import Virus Classic SysEx (.syx)", juce::File(), "*.syx");
     fileChooser_->launchAsync(
         juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [this, safe = juce::Component::SafePointer<OpenAMVirusClassicEditor>(this)](const juce::FileChooser& fc) {
