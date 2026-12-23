@@ -14,7 +14,7 @@
 
 namespace virusclassic {
 
-// Complete Access Virus Classic hardware board:
+// Complete Virus Classic hardware board:
 // Siemens SAB 80C535-N (12 MHz) + Motorola DSP56362 (108 MHz boot / 100-101 MHz runtime)
 // + 512 KB AM29F040 Flash + 32 KB system RAM + 128 KB battery-backed SRAM (4 x 32 KB banks)
 // + 4-bit HD44780/LM16255 2x16 LCD + 4x8 switch matrix (30 switches) + 7x8 LED matrix (51 LEDs)

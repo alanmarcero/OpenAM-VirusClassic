@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Generates VirusClassicBundledRomData.cpp from unmodified Access Virus Classic OS 4.90 .mid files.
+# Generates VirusClassicBundledRomData.cpp from unmodified Virus Classic OS 4.90 .mid files.
 cmake_minimum_required(VERSION 3.22)
 
 function(embed_file INPUT_PATH SYMBOL_NAME OUT_VAR)

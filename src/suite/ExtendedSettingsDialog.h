@@ -755,7 +755,7 @@ private:
         y += 22;
 
         romSummaryLabel_ = new juce::Label({}, cb_.getRomSummary ? cb_.getRomSummary()
-                                                                 : "Bundled Access Virus Classic OS 4.90 Build 061 (CRC32 a202e443)");
+                                                                 : "Bundled Virus Classic OS 4.90 Build 061 (CRC32 a202e443)");
         romSummaryLabel_->setFont(juce::FontOptions(11.5f));
         romSummaryLabel_->setBounds(12, y, 700, 22);
         page->addAndMakeVisible(romSummaryLabel_);
@@ -784,7 +784,7 @@ private:
         te->setReadOnly(true);
         te->setText(
             "OPENAM-VIRUSCLASSIC QUICK-START & SHORTCUTS GUIDE\n\n"
-            "- Boots directly on the bundled Access Virus Classic OS 4.90 Build 061 ROM with all 1,024 Single presets (Banks A-H) and 128 Multi presets.\n"
+            "- Boots directly on the bundled Virus Classic OS 4.90 Build 061 ROM with all 1,024 Single presets (Banks A-H) and 128 Multi presets.\n"
             "- Double-click any knob, pitch wheel, or mod wheel to reset to its default / center value.\n"
             "- Hold Shift while dragging or scrolling for fine 0.2x high-precision adjustment.\n"
             "- Right-click or Alt-click any knob or Deep Editor control for Lock Param, CC Assignment (including Learn CC), and Value presets.\n"

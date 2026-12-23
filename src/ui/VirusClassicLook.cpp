@@ -676,7 +676,7 @@ void drawKnobScale(juce::Graphics& g, float cx, float cy, float diam, ScaleKind 
                           kind == ScaleKind::Bipolar6Sat || kind == ScaleKind::FallRise ||
                           kind == ScaleKind::WavePulse);
 
-    // 11 calibrated radial dots (matching real Access Virus Classic 0..12 dial markings)
+    // 11 calibrated radial dots (matching real Virus Classic 0..12 dial markings)
     for (int i = 0; i <= 10; ++i) {
         const float frac = float(i) / 10.0f;
         const float ang = kKnobStartRad + frac * kKnobSweepRad;
@@ -1078,7 +1078,7 @@ void drawRibbedWheel(juce::Graphics& g, juce::Rectangle<float> slot,
             g.fillRect(drum.getX() + 1.2f, ry + 1.3f, drum.getWidth() - 2.4f, 0.9f);
         }
 
-        // Recessed concave thumb notch with crisp white Access Virus kb Fatar index stripe
+        // Recessed concave thumb notch with crisp white Virus kb Fatar index stripe
         const float stripeY = drum.getBottom() - drum.getHeight() * (0.16f + 0.68f * v);
         const auto scoop = juce::Rectangle<float>(drum.getWidth() - 2.0f, 15.0f).withCentre({ drum.getCentreX(), stripeY });
         juce::ColourGradient sGrad(juce::Colour(0xFF070709u), scoop.getX(), scoop.getY(),
@@ -1225,35 +1225,18 @@ void drawStaticControlDeck(juce::Graphics& g, const Fonts& f) {
     // 3. Subtle recessed anodized chassis screws
     drawChassisScrew(g, 49.0f,   46.0f,  3.6f);
     drawChassisScrew(g, 1791.0f, 46.0f,  3.6f);
-    drawChassisScrew(g, 49.0f,   519.0f, 3.6f);
-    drawChassisScrew(g, 1791.0f, 519.0f, 3.6f);
+    drawChassisScrew(g, 49.0f,   567.0f, 3.6f);
+    drawChassisScrew(g, 1791.0f, 567.0f, 3.6f);
 
     // 4. Top-left brand mark + subtitle
-#if defined(OPENAM_VIRUSCLASSIC_TRADEMARK_FREE) && OPENAM_VIRUSCLASSIC_TRADEMARK_FREE
     g.setColour(Palette::kInkWhite);
     g.setFont(f.brand(15.5f));
     g.drawText("OPENAM", juce::Rectangle<float>(68.0f, 40.0f, 130.0f, 22.0f),
                juce::Justification::centredLeft, false);
     g.setFont(f.cond(9.6f));
     g.setColour(Palette::kInkSoft.withAlpha(0.92f));
-    g.drawText("HARDWARE-EMULATED SYNTHESIZER ENGINE", juce::Rectangle<float>(196.0f, 45.0f, 290.0f, 14.0f),
+    g.drawText("ADVANCED SIMULATED ANALOG SYNTHESIZER", juce::Rectangle<float>(196.0f, 45.0f, 310.0f, 14.0f),
                juce::Justification::centredLeft, false);
-#else
-    // Stylized circular Access emblem + wide bold lowercase 'access'
-    const float ex = 76.0f;
-    const float ey = 51.0f;
-    g.setColour(Palette::kInkWhite);
-    g.drawEllipse(ex - 6.8f, ey - 6.8f, 13.6f, 13.6f, 2.2f);
-    g.drawLine(ex - 9.2f, ey + 5.2f, ex + 9.2f, ey - 5.2f, 2.0f);
-    g.setFont(f.brand(15.5f));
-    g.drawText("access", juce::Rectangle<float>(92.0f, 39.5f, 118.0f, 22.0f),
-               juce::Justification::centredLeft, false);
-    g.setFont(f.cond(9.4f));
-    g.setColour(Palette::kInkSoft.withAlpha(0.94f));
-    g.drawText("ADVANCED SIMULATED ANALOG SYNTHESIZER - MADE IN GERMANY",
-               juce::Rectangle<float>(214.0f, 45.0f, 340.0f, 13.0f),
-               juce::Justification::centredLeft, false);
-#endif
 
     // 5. Rear top-edge I/O jack silkscreen legends (including MIDI THRU)
     drawRearJackLegend(g, 608.0f,  41.0f, 52.0f,  "MIDI THRU", "", f);
@@ -1296,17 +1279,8 @@ void drawStaticControlDeck(juce::Graphics& g, const Fonts& f) {
     g.drawText("TRANSPOSE", juce::Rectangle<float>(62.0f, 478.0f, 96.0f, 12.0f), juce::Justification::centred, false);
     drawBracketLabel(g, 82.0f, 138.0f, 498.0f, "PANIC", f.cond(8.4f), true);
 
-    // 10. Under-LCD divided VIRUS | CLASSIC badge
+    // 10. Under-LCD divided VIRUS | CLASSIC model badge
     g.setColour(Palette::kInkWhite);
-#if defined(OPENAM_VIRUSCLASSIC_TRADEMARK_FREE) && OPENAM_VIRUSCLASSIC_TRADEMARK_FREE
-    g.setFont(f.brand(18.0f));
-    g.drawText("OPENAM", juce::Rectangle<float>(470.0f, 391.0f, 146.0f, 24.0f),
-               juce::Justification::centredRight, false);
-    g.fillRect(621.0f, 394.0f, 1.8f, 18.0f);
-    g.setFont(f.header(16.5f));
-    g.drawText("CLASSIC", juce::Rectangle<float>(628.0f, 392.0f, 140.0f, 22.0f),
-               juce::Justification::centredLeft, false);
-#else
     g.setFont(f.brand(19.0f));
     g.drawText("VIRUS", juce::Rectangle<float>(466.0f, 391.0f, 144.0f, 24.0f),
                juce::Justification::centredRight, false);
@@ -1314,7 +1288,6 @@ void drawStaticControlDeck(juce::Graphics& g, const Fonts& f) {
     g.setFont(f.header(17.0f).withExtraKerningFactor(0.12f));
     g.drawText("CLASSIC", juce::Rectangle<float>(628.0f, 392.0f, 152.0f, 22.0f),
                juce::Justification::centredLeft, false);
-#endif
 
     // 11. Center bottom combo brackets (RANDOM, DEMO, MULTISINGLE)
     drawBracketLabel(g, 568.0f, 644.0f, 498.0f, "DEMO", f.cond(8.4f), true);
@@ -1383,7 +1356,41 @@ void drawStaticControlDeck(juce::Graphics& g, const Fonts& f) {
         }
     }
 
-    // 16. Signature continuous Access Virus kb horizontal mahogany rail with contoured satin sheen & miter seams
+    // 15b. Recessed lower hardware architecture plaque & ANALOG UNISON burgundy zone
+    {
+        const auto plaque = Rects::archPlaque();
+        juce::ColourGradient pg(Palette::kBurgundyMid.darker(0.25f), plaque.getX(), plaque.getY(),
+                                Palette::kBurgundyBot.darker(0.35f), plaque.getX(), plaque.getBottom(), false);
+        g.setGradientFill(pg);
+        g.fillRoundedRectangle(plaque, 4.5f);
+        g.setColour(juce::Colours::black.withAlpha(0.55f));
+        g.drawRoundedRectangle(plaque, 4.5f, 1.2f);
+        g.setColour(Palette::kInkSoft.withAlpha(0.22f));
+        g.drawRoundedRectangle(plaque.reduced(1.0f), 4.0f, 0.7f);
+        drawChassisScrew(g, plaque.getX() + 14.0f, plaque.getCentreY(), 2.8f);
+        drawChassisScrew(g, plaque.getRight() - 14.0f, plaque.getCentreY(), 2.8f);
+        g.setColour(Palette::kInkSoft.withAlpha(0.84f));
+        g.setFont(f.cond(10.0f));
+        g.drawText("MOTOROLA DSP56362 @ 100 MHz   |   SIEMENS SAB 80C535-N @ 12 MHz   |   46.875 kHz / 24-VOICE MULTITIMBRAL ENGINE   |   OS 4.90",
+                   plaque.reduced(28.0f, 0.0f), juce::Justification::centred, false);
+
+        const auto uz = Rects::unisonZone();
+        juce::ColourGradient ug(Palette::kBurgundyTop, uz.getX(), uz.getY(),
+                                Palette::kBurgundyBot, uz.getX(), uz.getBottom(), false);
+        g.setGradientFill(ug);
+        g.fillRoundedRectangle(uz, 5.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.52f));
+        g.drawRoundedRectangle(uz, 5.0f, 1.3f);
+        g.setColour(Palette::kInkWhite.withAlpha(0.20f));
+        g.drawRoundedRectangle(uz.reduced(1.0f), 4.4f, 0.8f);
+        drawChassisScrew(g, uz.getRight() - 13.0f, uz.getCentreY(), 2.8f);
+        g.setColour(Palette::kInkWhite);
+        g.setFont(f.label(11.4f));
+        g.drawText("ANALOG UNISON", juce::Rectangle<float>(1116.0f, uz.getY(), 112.0f, uz.getHeight()),
+                   juce::Justification::centredLeft, false);
+    }
+
+    // 16. Signature continuous Virus kb horizontal mahogany rail with contoured satin sheen & miter seams
     const auto rail = Rects::woodRail();
     drawMahoganyWood(g, rail, true, 777103);
     g.setColour(juce::Colour(0xFFE5A47Au).withAlpha(0.18f));

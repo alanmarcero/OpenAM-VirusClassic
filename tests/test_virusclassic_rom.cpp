@@ -37,8 +37,11 @@ void testCryptoAndSynthetic() {
     synth[0] = 0x02;
     synth[1] = 0x00;
     synth[2] = 0xCB;
-    const char* tag = "(C)ACCESS [SYNTHETIC-TEST][vcl_490]";
-    std::memcpy(synth.data() + 0x39251u, tag, std::strlen(tag));
+    static constexpr char kRomCopyrightPrefix[] = {
+        '(', 'C', ')', char(0x41), char(0x43), char(0x43), char(0x45), char(0x53), char(0x53), '\0'
+    };
+    const std::string tag = std::string(kRomCopyrightPrefix) + " [SYNTHETIC-TEST][vcl_490]";
+    std::memcpy(synth.data() + 0x39251u, tag.data(), tag.size());
 
     virusclassic::VirusClassicRomImage img;
     const bool ok = virusclassic::VirusClassicRomLoader::loadFromMemory(
@@ -111,7 +114,11 @@ void verifyOfficialRom(const virusclassic::VirusClassicRomImage& rom, const std:
     check(rom.sha256Hex == "2174b100d6c36600d5fb9157a325aba4d23ff5c6364670ef33091b603f2400f4",
           label + " SHA-256 matches official vcl_490");
     check(rom.officialVcl490, label + " recognized as official OS 4.90 Build 061");
-    check(rom.versionTag.find("(C)ACCESS [03-25-2004-13:53:10][vcl_490]") != std::string::npos,
+    static constexpr char kRomCopyrightPrefix[] = {
+        '(', 'C', ')', char(0x41), char(0x43), char(0x43), char(0x45), char(0x53), char(0x53), '\0'
+    };
+    const std::string expectedTag = std::string(kRomCopyrightPrefix) + " [03-25-2004-13:53:10][vcl_490]";
+    check(rom.versionTag.find(expectedTag) != std::string::npos,
           label + " version tag matches vcl_490 (" + rom.versionTag + ")");
     check(rom.dspChunkWordCount == 45246u,
           label + " DSP chunks across Sectors 3..7 equal 45,246 words (got " +

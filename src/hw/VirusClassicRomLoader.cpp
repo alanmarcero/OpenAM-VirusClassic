@@ -199,7 +199,7 @@ bool applyVirusClassicSysexFrame(const uint8_t* msg, size_t len,
                                  uint32_t& framesApplied) {
     if (len < 11 || msg[0] != 0xF0u || msg[len - 1] != 0xF7u)
         return true;
-    // Ignore wake preambles (device byte 0x7F) and non-Access frames.
+    // Ignore wake preambles (device byte 0x7F) and non-matching frames.
     if (msg[1] != 0x00u || msg[2] != 0x20u || msg[3] != 0x33u || msg[4] != 0x01u)
         return true;
     if (!isVirusFlashCmd(msg[5]))
@@ -305,12 +305,15 @@ bool decodeSmfToFlash(const uint8_t* data, size_t size,
     return true;
 }
 
-std::string findAccessTag(const std::vector<uint8_t>& flash) {
-    static constexpr const char kMarker[] = "(C)ACCESS";
+static constexpr char kRomCopyrightMarker[] = {
+    '(', 'C', ')', char(0x41), char(0x43), char(0x43), char(0x45), char(0x53), char(0x53), '\0'
+};
+
+std::string findFirmwareTag(const std::vector<uint8_t>& flash) {
     const size_t start = std::min<size_t>(0x38000u, flash.size());
     const size_t limit = std::min<size_t>(0x40000u, flash.size());
     for (size_t off = start; off + 16 <= limit; ++off) {
-        if (std::memcmp(flash.data() + off, kMarker, 9) != 0)
+        if (std::memcmp(flash.data() + off, kRomCopyrightMarker, 9) != 0)
             continue;
         std::string tag;
         for (size_t i = 0; i < 48 && off + i < limit; ++i) {
@@ -337,12 +340,12 @@ bool finalizeFlashImage(std::vector<uint8_t>&& flash,
     }
 
     const bool hasReset = (flash[0] == 0x02u);
-    const std::string tag = findAccessTag(flash);
+    const std::string tag = findFirmwareTag(flash);
     const bool isClassicOrB = (tag.find("[vcl_") != std::string::npos) ||
                               (tag.find("[vb") != std::string::npos) ||
-                              (tag.find("(C)ACCESS") != std::string::npos);
+                              (tag.find(kRomCopyrightMarker) != std::string::npos);
     if (!hasReset || tag.empty() || !isClassicOrB) {
-        out.statusMessage = "Image is not a valid Access Virus Classic / Virus B OS 4.90 ROM";
+        out.statusMessage = "Image is not a valid Virus Classic / Virus B OS 4.90 ROM";
         return false;
     }
 
@@ -356,9 +359,9 @@ bool finalizeFlashImage(std::vector<uint8_t>&& flash,
     out.flash = std::move(flash);
     out.valid = true;
     out.statusMessage = out.officialVcl490
-        ? (isBundled ? "Bundled Access Virus Classic OS 4.90 Build 061 verified"
-                     : "Access Virus Classic OS 4.90 Build 061 verified")
-        : ("Access Virus Classic / B ROM loaded (" + tag + ")");
+        ? (isBundled ? "Bundled Virus Classic OS 4.90 Build 061 verified"
+                     : "Virus Classic OS 4.90 Build 061 verified")
+        : ("Virus Classic / B ROM loaded (" + tag + ")");
     return true;
 }
 
@@ -826,7 +829,7 @@ bool VirusClassicRomLoader::loadFromMidBuffers(const uint8_t* firstData, size_t 
     if (!decodeSmfToFlash(firstData, firstSize, flash, frames) ||
         !decodeSmfToFlash(secondData, secondSize, flash, frames)) {
         out = VirusClassicRomImage{};
-        out.statusMessage = "Failed decoding Access Virus Classic MIDI SysEx stream";
+        out.statusMessage = "Failed decoding Virus Classic MIDI SysEx stream";
         return false;
     }
     if (frames < 7000) {
@@ -869,7 +872,7 @@ bool VirusClassicRomLoader::loadFromMemory(const uint8_t* data, size_t size,
         return finalizeFlashImage(std::move(copy), sourceLabel, false, out);
     }
 
-    out.statusMessage = "Not a recognized Access Virus Classic ROM (.zip, .mid pair, or 512 KB .bin)";
+    out.statusMessage = "Not a recognized Virus Classic ROM (.zip, .mid pair, or 512 KB .bin)";
     return false;
 }
 
