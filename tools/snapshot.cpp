@@ -36,17 +36,7 @@ uint64_t bitMask(int bit) noexcept {
 }
 
 OpenAMVirusClassicProcessor::UiSnapshot makeLitSnapshot(const OpenAMVirusClassicProcessor::UiSnapshot& base) {
-    namespace L = virusclassic::hw::LedBit;
     auto s = base;
-    std::memcpy(s.lcdLine0, "S1 A000         ", 17);
-    std::memcpy(s.lcdLine1, "AutoBendBC      ", 17);
-    s.hasLcdRaw = false;
-    s.ledBits = bitMask(L::kSingle) | bitMask(L::kTranspose0) |
-                bitMask(L::kLfo1Sin) | bitMask(L::kLfo1AmtOsc1) |
-                bitMask(L::kLfo2Tri) | bitMask(L::kLfo2AmtFilter1) |
-                bitMask(L::kEffects) | bitMask(L::kSync) |
-                bitMask(L::kFilt1Lp) | bitMask(L::kFilt2Hp) |
-                bitMask(L::kRouteSer4) | bitMask(L::kFilt1Select) | bitMask(L::kFilt2Select);
     s.lfo1LedPwm = 0.94f;
     s.lfo2LedPwm = 0.62f;
     s.pitchBend = 0.42f;
