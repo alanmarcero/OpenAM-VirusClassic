@@ -375,7 +375,7 @@ void VirusClassicPanel::buildTopBarControls() {
 
     patchBtn_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF191B21u));
     patchBtn_.setColour(juce::TextButton::textColourOffId, Palette::kLcdCenter);
-    patchBtn_.setTooltip("Open Patch & Bank Browser (1,024 Singles + 128 Multis + User)");
+    patchBtn_.setTooltip("Open Patch & Bank Browser (Alan M banks, Singles A-H, Multis, User)");
     patchBtn_.onClick = [this]() { if (cb_.onOpenBrowser) cb_.onOpenBrowser(); };
     addAndMakeVisible(patchBtn_);
 
