@@ -111,7 +111,9 @@ inline constexpr const char* kLfo3DestNames[7] = {
     "Osc1", "Osc1+2", "Osc2", "Pw1", "Pw1+2", "Pw2", "SyncPhase"
 };
 inline constexpr const char* kInputModeNames[4] = { "Off", "Dynamic", "Static", "ToFX" };
-inline constexpr const char* kInputSelectNames[3] = { "In L", "In L+R", "In R" };
+inline constexpr const char* kInputSelectNames[9] = {
+    "In L", "In L+R", "In R", "Aux1 L", "Aux1 L+R", "Aux1 R", "Aux2 L", "Aux2 L+R", "Aux2 R"
+};
 inline constexpr const char* kSubShapeNames[2] = { "Square", "Triangle" };
 inline constexpr const char* kBenderScaleNames[2] = { "Linear", "Exp" };
 inline constexpr const char* kOutputSelectNames[10] = {
@@ -324,13 +326,14 @@ inline const std::vector<ParamSpec>& paramSpecs() {
 
         // Arpeggiator & Clock
         VC_C("arp_mode",        "Arp Mode",         "Arp", PageB, 1,  0, -1, kArpModeNames),
-        VC_P("arp_pattern",     "Arp Pattern",      "Arp", PageB, 2,  0, 31,  0,  -1, false),
+        VC_P("arp_pattern",     "Arp Pattern",      "Arp", PageB, 2,  0, 63,  0,  -1, false),
         VC_P("arp_octave",      "Arp Octave Range", "Arp", PageB, 3,  0, 3,   0,  -1, false),
         VC_P("arp_hold",        "Arp Hold",         "Arp", PageB, 4,  0, 1,   0,  -1, false),
         VC_P("arp_note_len",    "Arp Note Length",  "Arp", PageB, 5,  0, 127, 64, -1, true),
         VC_P("arp_swing",       "Arp Swing",        "Arp", PageB, 6,  0, 127, 0,  -1, false),
         VC_P("clock_tempo",     "Clock Tempo",      "Arp", PageB, 16, 0, 127, 57, -1, false),
-        VC_C("arp_clock",       "Arp Clock",        "Arp", PageB, 17, 4, -1, kClockDivNames),
+        // Arp Clock runs Off..1/1, the first 18 entries of the LFO clock list.
+        ParamSpec{ "arp_clock", "Arp Clock", "Arp", ParamPage::PageB, 17, 0, 17, 4, -1, false, kLfoClockDivNames, 18 },
 
         // Velocity Modulation (OS 4.90)
         VC_P("vel_osc1_shape",  "Vel -> Osc 1 Shp", "Velocity", PageB, 47, 0, 127, 64, -1, true),
