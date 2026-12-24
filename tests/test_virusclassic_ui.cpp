@@ -1127,6 +1127,9 @@ void testBundledPresetBanks() {
     check(featuredOk, "Both bundled Alan M banks are read-only and featured at top of Patch Browser");
     if (!featuredOk || dumpsA.empty() || dumpsTi.empty())
         return;
+    check(std::memcmp(dumpsA[18].data.data() + 240, "LD Accent ", 10) == 0 &&
+              std::memcmp(dumpsTi[24].data.data() + 240, "LD Accent ", 10) == 0,
+          "Bundled lead A018 / TI 024 is named LD Accent");
 
     check(banks[0].patches[0].name == "000 BA Air4Lfe" && banks[0].patches[0].nativeCategory == "Bass" &&
               banks[1].patches[62].name == "062 PLK Trumpt" && banks[1].patches[62].nativeCategory == "Pluck" &&
