@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <utility>
 
 namespace {
 
@@ -104,6 +105,60 @@ bool renderMode(OpenAMVirusClassicProcessor& proc, const juce::File& outFile, fl
     return writePng(img, outFile);
 }
 
+// Plays a 2 s note with the longest amp release and the Virus effects at their longest ring. Returns the seconds
+// from note-off until the output stays 60 dB below the note's peak for 5 s, or -1 if it still rings maxAfterSec later.
+double maxFxRing(double maxAfterSec) {
+    constexpr double kSr = 48000.0;
+    constexpr int kBlock = 256;
+    OpenAMVirusClassicProcessor proc;
+    proc.prepareToPlay(kSr, kBlock);
+    juce::AudioBuffer<float> buf(2, kBlock);
+    juce::MidiBuffer midi;
+    auto render = [&](int blocks) {
+        for (int b = 0; b < blocks; ++b) {
+            buf.clear();
+            proc.processBlock(buf, midi);
+            midi.clear();
+        }
+    };
+    const int halfSecond = static_cast<int>(0.5 * kSr) / kBlock;
+    render(halfSecond);
+    const std::pair<const char*, int> settings[] = {
+        { "amp_attack", 0 }, { "amp_sustain", 127 }, { "amp_sustain_time", 64 }, { "amp_release", 127 },
+        { "chorus_mix", 127 }, { "chorus_delay", 127 }, { "chorus_feedback", 0 },
+        { "phaser_mix", 127 }, { "phaser_feedback", 0 },
+        { "delay_rev_mode", 1 }, { "delay_rev_send", 64 }, { "delay_time", 127 }, { "delay_feedback", 127 },
+        { "delay_color", 64 }, { "delay_clock", 0 },
+    };
+    for (const auto& [id, value] : settings)
+        if (auto* p = proc.apvts().getParameter(id))
+            p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(value)));
+    render(halfSecond);
+
+    // The peak of the note's last 0.5 s is the 0 dBFS reference.
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+    render(halfSecond * 3);
+    float peak = 0.0f;
+    for (int b = 0; b < halfSecond; ++b) {
+        render(1);
+        peak = std::max({ peak, buf.getMagnitude(0, 0, kBlock), buf.getMagnitude(1, 0, kBlock) });
+    }
+    if (peak <= 0.0f)
+        return -1.0;
+    midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+    const int quietBlocks = static_cast<int>(5.0 * kSr) / kBlock;
+    const int maxBlocks = static_cast<int>(maxAfterSec * kSr) / kBlock;
+    int lastLoud = -1;
+    for (int b = 0; b < maxBlocks; ++b) {
+        render(1);
+        if (std::max(buf.getMagnitude(0, 0, kBlock), buf.getMagnitude(1, 0, kBlock)) >= peak * 1.0e-3f)
+            lastLoud = b;
+        if (b - lastLoud >= quietBlocks)
+            return (lastLoud + 1) * kBlock / kSr;
+    }
+    return -1.0;
+}
+
 int runVerifyUi() {
     int fails = 0;
     auto check = [&](bool cond, const char* msg) {
@@ -159,6 +214,12 @@ int runVerifyUi() {
             finite = false;
     }
     check(finite && midi.isEmpty(), "Mono 2048-sample processBlock finite and clears midi");
+
+    // A 0 dBFS note with the longest release through the maximum effects ends within the reported tail.
+    const double tail = proc.getTailLengthSeconds();
+    const double ring = maxFxRing(tail + 5.0);
+    std::printf("Tail: output falls below -60 dBFS %.1f s after note-off; tail %.0f s\n", ring, tail);
+    check(ring >= 0.0 && ring < tail, "The longest release through the maximum effects ends within the reported tail");
 
     std::printf("OpenAMVirusClassicShot --verify-ui: %s (%d failures)\n", fails == 0 ? "PASS" : "FAIL", fails);
     return fails == 0 ? 0 : 1;
