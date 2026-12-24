@@ -454,6 +454,9 @@ void testOs490ParamsDeepEditAndUserBanks() {
               hostText("lfo1_shape", 0) == "Sin" && hostText("lfo3_shape", 67) == "Wave 64" &&
               hostText("mod1_dst1", 24) == "Cutoff" && hostText("lfo2_assign_dst", 122) == "ArpPattern",
           "Host text shows OS 4.90 units, LFO shapes and destination names");
+    check(hostText("osc1_wave", 0) == "Sin" && hostText("osc1_wave", 1) == "Tri" &&
+              hostText("osc2_wave", 2) == "Wave 3" && hostText("osc2_wave", 63) == "Wave 64",
+          "Osc 1/2 Wave Sel host text matches the OS 4.90 LCD: Sin, Tri, Wave 3 to Wave 64");
     // Every shown host value must parse back to the same text.
     int roundTrips = 0, rawMisses = 0, misses = 0;
     for (const auto& spec : virusclassic::paramSpecs()) {
