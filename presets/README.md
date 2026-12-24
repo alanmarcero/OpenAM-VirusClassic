@@ -6,8 +6,8 @@ This directory contains original and translated Virus Classic (OS 4.90) Single D
 
 | File | Browser Name | Slots | Size (bytes) | Format | SHA-256 |
 |---|---|---:|---:|---|---|
-| `Alan_M_VirusClassic_Bank_A.syx` | `Alan M Bank A` | 128 | 34,176 | 267-byte Single Dumps (`cmd=0x10`, `bank=1`, `prog=0..127`, `dev=0x10`, `ver=7`) | `579ef440c56ea4c777a10ed6c18c4040a63f2f676b5b98ac7a6d1a764a017425` |
-| `Alan_M_VirusTI_ClassicSubset_63.syx` | `Alan M: Virus TI Classic` | 63 | 16,821 | 267-byte Single Dumps (`cmd=0x10`, `bank=1`, `prog=0..62`, `dev=0x10`, `ver=7`) | `4f2a52c85b8d8ba3c5077af008b1fc8ecec2d0c11837f8cbe01caad08062954b` |
+| `Alan_M_VirusClassic_Bank_A.syx` | `Alan M Bank A` | 128 | 34,176 | 267-byte Single Dumps (`cmd=0x10`, `bank=1`, `prog=0..127`, `dev=0x10`, `ver=7`) | `b319e6f027032f1d812cbab4bf426deec797fec07e4d42795b6571b10d0c1f73` |
+| `Alan_M_VirusTI_ClassicSubset_63.syx` | `Alan M: Virus TI Classic` | 63 | 16,821 | 267-byte Single Dumps (`cmd=0x10`, `bank=1`, `prog=0..62`, `dev=0x10`, `ver=7`) | `7e954503860c209deffcb7a52ea932184f57f644fb6f3139d15af8c0e859caf1` |
 
 ## Bank Compositions
 
