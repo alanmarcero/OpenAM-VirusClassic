@@ -1535,14 +1535,22 @@ void VirusClassicPanel::showUnisonModelMenu() {
     menu.addSeparator();
     menu.addItem(10, "Fundamental Body Anchor (< 210 Hz)", true, bodyOn);
     menu.addItem(11, "Vintage Card Drift & Trim", true, vintageOn);
+    menu.addSeparator();
+    menu.addItem(20, "Lock / CC / Value...");
 
     const auto localBtn = Rects::unisonModelBtn().toNearestInt();
     const auto screenArea = localAreaToGlobal(localBtn);
     menu.showMenuAsync(
         juce::PopupMenu::Options().withTargetScreenArea(screenArea).withDeletionCheck(*this),
-        [this, safe = juce::Component::SafePointer<VirusClassicPanel>(this)](int sel) {
+        [this, screenArea, safe = juce::Component::SafePointer<VirusClassicPanel>(this)](int sel) {
             if (safe == nullptr || sel == 0)
                 return;
+            if (sel == 20) {
+                processor_.midiCc().showMenu(
+                    std::vector<juce::String>{ "openam_unison_model", "openam_unison_body", "openam_unison_vintage" },
+                    *this, screenArea);
+                return;
+            }
             if (sel >= 1 && sel <= 3) {
                 if (auto* p = processor_.apvts().getParameter("openam_unison_model")) {
                     p->beginChangeGesture();
