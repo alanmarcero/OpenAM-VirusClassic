@@ -330,6 +330,25 @@ void testParamLockingSysexAndStateRoundTrip() {
     check(p2.restoreBundledRom(), "restoreBundledRom restores bundled firmware");
     check(p2.isUsingBundledRom(), "isUsingBundledRom is true after restore");
     tmpBin.deleteFile();
+
+    // OS 4.90 ranges survive export and host state: F025 arp pattern 33, C000 arp clock 17, C033 input select 4.
+    OpenAMVirusClassicProcessor p3;
+    std::array<uint8_t, 256> wide{};
+    p3.selectBankAndProgram(5, 25, false);
+    p3.exportSingleDumpBytes(wide);
+    check(wide[128 + 2] == 33u, "F025 export keeps arp pattern 33");
+    p3.selectBankAndProgram(2, 0, false);
+    p3.exportSingleDumpBytes(wide);
+    check(wide[128 + 17] == 17u, "C000 export keeps arp clock 17 (1/1)");
+    p3.selectBankAndProgram(2, 33, false);
+    p3.exportSingleDumpBytes(wide);
+    check(wide[102] == 4u, "C033 export keeps input select 4");
+    juce::MemoryBlock wideState;
+    p3.getStateInformation(wideState);
+    OpenAMVirusClassicProcessor p4;
+    p4.setStateInformation(wideState.getData(), static_cast<int>(wideState.getSize()));
+    p4.exportSingleDumpBytes(wide);
+    check(wide[102] == 4u, "C033 input select 4 survives a host state round trip");
 }
 
 void testOs490ParamsDeepEditAndUserBanks() {
