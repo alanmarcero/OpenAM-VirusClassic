@@ -89,8 +89,9 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    // Amp release 127 (61.1 s) + chorus at delay 127, feedback -64 (5.4 s) + phaser (0.3 s) to -60 dB, rounded up.
-    double getTailLengthSeconds() const override { return 67.0; }
+    // Release 127 with chorus, phaser and the delay at send, time and feedback 127 falls below -60 dB
+    // about 720 s after note-off, plus 10%. Reverb decay 127 does not decay, so no tail covers it.
+    double getTailLengthSeconds() const override { return 793.0; }
 
     int getNumPrograms() override { return 128; }
     int getCurrentProgram() override { return currentProgram_.load(std::memory_order_relaxed); }

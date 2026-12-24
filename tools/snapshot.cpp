@@ -128,7 +128,7 @@ double maxFxRing(double maxAfterSec) {
         { "amp_attack", 0 }, { "amp_sustain", 127 }, { "amp_sustain_time", 64 }, { "amp_release", 127 },
         { "chorus_mix", 127 }, { "chorus_delay", 127 }, { "chorus_feedback", 0 },
         { "phaser_mix", 127 }, { "phaser_feedback", 0 },
-        { "delay_rev_mode", 1 }, { "delay_rev_send", 64 }, { "delay_time", 127 }, { "delay_feedback", 127 },
+        { "delay_rev_mode", 1 }, { "delay_rev_send", 127 }, { "delay_time", 127 }, { "delay_feedback", 127 },
         { "delay_color", 64 }, { "delay_clock", 0 },
     };
     for (const auto& [id, value] : settings)
