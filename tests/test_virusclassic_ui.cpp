@@ -444,6 +444,24 @@ void testOs490ParamsDeepEditAndUserBanks() {
               hostText("lfo1_shape", 0) == "Sin" && hostText("lfo3_shape", 67) == "Wave 64" &&
               hostText("mod1_dst1", 24) == "Cutoff" && hostText("lfo2_assign_dst", 122) == "ArpPattern",
           "Host text shows OS 4.90 units, LFO shapes and destination names");
+    // Every shown host value must parse back to the same text.
+    int roundTrips = 0, rawMisses = 0, misses = 0;
+    for (const auto& spec : virusclassic::paramSpecs()) {
+        auto* param = proc.apvts().getParameter(spec.id);
+        if (param == nullptr || (spec.choices != nullptr && spec.numChoices > 1))
+            continue;
+        for (int v = spec.minVal; v <= spec.maxVal; ++v) {
+            const auto text = param->getText(param->convertTo0to1(static_cast<float>(v)), 64);
+            const int back = juce::roundToInt(param->convertFrom0to1(param->getValueForText(text)));
+            const int raw = std::clamp(text.getIntValue(), spec.minVal, spec.maxVal);
+            ++roundTrips;
+            rawMisses += (virusclassic::formatParamValue(spec, raw) != text) ? 1 : 0;
+            misses += (virusclassic::formatParamValue(spec, back) != text) ? 1 : 0;
+        }
+    }
+    std::printf("VC-004 round trip: %d values, %d wrong with a raw number parse, %d wrong now\n",
+                roundTrips, rawMisses, misses);
+    check(roundTrips > 0 && misses == 0, "Every shown host value parses back to the same text");
 
     // Toast sequence counter increments even for repeated identical messages
     proc.setStatusToast("Same");
