@@ -875,7 +875,7 @@ void OpenAMVirusClassicProcessor::sendBankAndProgramToBoardLocked(int bank, int 
 
 void OpenAMVirusClassicProcessor::sendParamToBoard(const virusclassic::ParamSpec& spec, int value,
                                                    uint8_t activePart) noexcept {
-    const int clamped = std::clamp(value, spec.minVal, spec.maxVal);
+    const int clamped = virusclassic::boardValueFor(spec, value);
     if (spec.page == virusclassic::ParamPage::PanelPot) {
         if (spec.hwPot >= 0 && spec.hwPot < 32) {
             const uint8_t raw = static_cast<uint8_t>(std::clamp(clamped * 2 + (clamped >= 127 ? 1 : 0), 0, 255));
@@ -2065,8 +2065,8 @@ void OpenAMVirusClassicProcessor::overlayApvtsOntoEditBuffer(std::array<uint8_t,
         if ((virusclassic::isSharedReverbParam(*s) && !isReverbMode) ||
             (virusclassic::isSharedDelayParam(*s) && isReverbMode))
             continue;
-        const uint8_t v = static_cast<uint8_t>(std::clamp(
-            juce::roundToInt(midiCc_.valueFor(paramCcEntryList_[i], raw)), 0, 127));
+        const uint8_t v = static_cast<uint8_t>(virusclassic::boardValueFor(
+            *s, juce::roundToInt(midiCc_.valueFor(paramCcEntryList_[i], raw))));
         if (s->page == virusclassic::ParamPage::PageA)
             out256[s->index] = v;
         if (s->page == virusclassic::ParamPage::PageB)

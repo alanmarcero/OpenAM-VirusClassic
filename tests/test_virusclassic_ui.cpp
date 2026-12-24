@@ -295,6 +295,11 @@ void testParamLockingSysexAndStateRoundTrip() {
     check(juce::roundToInt(p1.apvts().getRawParameterValue("cutoff1")->load()) == 33,
           "Locked cutoff1 preserved across SysEx Single import");
 
+    setParamInt(p1, "mod1_dst1", 122);
+    std::array<uint8_t, 256> destDump{};
+    p1.exportSingleDumpBytes(destDump);
+    check(destDump[128 + 65] == 116u, "Mod 1 Dest 1 past the OS 4.90 table exports as 116 (ArpPattern)");
+
     // State round-trip (APVTS + CC map + locks + 128 KB NVRAM)
     p1.apvts().getParameter("openam_unison_on")->setValueNotifyingHost(1.0f);
     juce::MemoryBlock state;

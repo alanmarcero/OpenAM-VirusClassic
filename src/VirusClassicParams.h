@@ -438,6 +438,14 @@ inline const ParamSpec* findParamSpecForPot(int hwPot) {
     return nullptr;
 }
 
+// OS 4.90 names destinations 0..116 (ArpPattern). Higher values stay in the host range only.
+inline constexpr int kLastModDest = 116;
+
+inline int boardValueFor(const ParamSpec& s, int v) {
+    const int clamped = std::clamp(v, s.minVal, s.maxVal);
+    return (s.minVal == 0 && s.maxVal == 122) ? std::min(clamped, kLastModDest) : clamped;
+}
+
 inline juce::String formatParamValue(const ParamSpec& s, int v) {
     const int clamped = std::clamp(v, s.minVal, s.maxVal);
     if (s.choices != nullptr && clamped >= 0 && clamped < s.numChoices)
