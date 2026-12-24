@@ -1423,13 +1423,13 @@ void VirusClassicPanel::resized() {
     place(*nextBtn_, 24, 4);
     place(patchBtn_, 220, 8);
 
-    x = 992;
+    x = 984;
     place(romBtn_, 78);
     place(importBtn_, 68);
     place(exportBtn_, 72, 10);
     place(abABtn_, 24, 2);
     place(abBBtn_, 24, 2);
-    place(abCopyBtn_, 34, 8);
+    place(abCopyBtn_, 42, 8);
     place(undoBtn_, 48, 2);
     place(redoBtn_, 48, 10);
     place(deepBtn_, 78, 4);
