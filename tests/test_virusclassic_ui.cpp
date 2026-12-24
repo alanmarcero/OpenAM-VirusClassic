@@ -296,6 +296,7 @@ void testParamLockingSysexAndStateRoundTrip() {
           "Locked cutoff1 preserved across SysEx Single import");
 
     // State round-trip (APVTS + CC map + locks + 128 KB NVRAM)
+    p1.apvts().getParameter("openam_unison_on")->setValueNotifyingHost(1.0f);
     juce::MemoryBlock state;
     p1.getStateInformation(state);
     check(state.getSize() > 10000, "State includes 128 KB NVRAM payload");
@@ -305,8 +306,11 @@ void testParamLockingSysexAndStateRoundTrip() {
     auto* res2 = p2.apvts().getParameter("resonance1");
     res2->setValueNotifyingHost(res2->convertTo0to1(91.0f));
     p2.midiCc().setLocked("resonance1", true);
+    auto* unison2 = p2.apvts().getParameter("openam_unison_on");
+    unison2->setValueNotifyingHost(0.6f);
 
     p2.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    check(unison2->getValue() == 1.0f, "Bool parameter set to a raw 0.6 returns to the saved 1 on recall");
     check(p2.midiCc().assignment("cutoff1") == 74, "CC 74 mapping restored");
     check(p2.midiCc().isLocked("cutoff1"), "Saved lock on cutoff1 restored");
     check(p2.midiCc().isLocked("resonance1"), "Existing prevLock on resonance1 preserved on recall");
