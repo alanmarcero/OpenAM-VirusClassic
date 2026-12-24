@@ -522,6 +522,14 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout
         juce::AudioParameterIntAttributes attrs;
         attrs = attrs.withStringFromValueFunction(
             [specPtr](int val, int) { return formatParamValue(*specPtr, val); });
+        // Typed text that matches a shown value gets that value. Other text parses as a raw number.
+        attrs = attrs.withValueFromStringFunction([specPtr](const juce::String& text) {
+            const auto typed = text.trim();
+            for (int v = specPtr->minVal; v <= specPtr->maxVal; ++v)
+                if (formatParamValue(*specPtr, v).equalsIgnoreCase(typed))
+                    return v;
+            return typed.getIntValue();
+        });
         groups[gName]->addChild(std::make_unique<juce::AudioParameterInt>(
             juce::ParameterID{ s.id, 1 }, s.name, s.minVal, s.maxVal, s.defaultVal, attrs));
     }
