@@ -671,6 +671,10 @@ VC_COLD_ABI uint32_t Dsp56362Virus::readPeriph(uint32_t addr) {
     if (addr == 0xFFFFD5u) return gpiod.pdrd;
     if (addr == 0xFFFFD6u) return gpiod.ddrd;
 
+    // DSTR: no DMA channel runs, so all transfer-done bits (DTD0..DTD5) read as set.
+    // The delay and reverb code waits for DTD0.
+    if (addr == 0xFFFFF4u) return 0x00003Fu;
+
     // System & Interrupt Controller ($FFFFF6..$FFFFFF; $FFFFFE=IPRP, $FFFFFF=IPRC on DSP56362)
     if (addr >= 0xFFFFF6u && addr <= 0xFFFFF9u) return aar[0xFFFFF9u - addr];
     if (addr == 0xFFFFFAu) return dcr;
