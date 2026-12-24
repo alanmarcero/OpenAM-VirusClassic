@@ -1521,7 +1521,7 @@ void VirusClassicPanel::paintUnisonZone(juce::Graphics& g) {
     }
 }
 
-void VirusClassicPanel::showUnisonModelMenu() {
+juce::PopupMenu VirusClassicPanel::buildUnisonModelMenu() {
     juce::PopupMenu menu;
     menu.setLookAndFeel(&laf_);
     const int curModel = std::clamp(juce::roundToInt(processor_.midiCc().valueFor("openam_unison_model")), 0, 2);
@@ -1537,37 +1537,42 @@ void VirusClassicPanel::showUnisonModelMenu() {
     menu.addItem(11, "Vintage Card Drift & Trim", true, vintageOn);
     menu.addSeparator();
     menu.addItem(20, "Lock / CC / Value...");
+    return menu;
+}
 
-    const auto localBtn = Rects::unisonModelBtn().toNearestInt();
-    const auto screenArea = localAreaToGlobal(localBtn);
-    menu.showMenuAsync(
+void VirusClassicPanel::applyUnisonModelMenuResult(int sel) {
+    if (sel == 20) {
+        processor_.midiCc().showMenu(
+            std::vector<juce::String>{ "openam_unison_model", "openam_unison_body", "openam_unison_vintage" },
+            *this, localAreaToGlobal(Rects::unisonModelBtn().toNearestInt()));
+        return;
+    }
+    if (sel >= 1 && sel <= 3) {
+        if (auto* p = processor_.apvts().getParameter("openam_unison_model")) {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(sel - 1)));
+            p->endChangeGesture();
+            processor_.pushUndoSnapshot("openam_unison_model");
+        }
+    } else if (sel == 10 || sel == 11) {
+        const char* id = (sel == 10) ? "openam_unison_body" : "openam_unison_vintage";
+        if (auto* p = processor_.apvts().getParameter(id)) {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->getValue() > 0.5f ? 0.0f : 1.0f);
+            p->endChangeGesture();
+            processor_.pushUndoSnapshot(id);
+        }
+    }
+    repaintRect(Rects::unisonZone().expanded(8.0f));
+}
+
+void VirusClassicPanel::showUnisonModelMenu() {
+    const auto screenArea = localAreaToGlobal(Rects::unisonModelBtn().toNearestInt());
+    buildUnisonModelMenu().showMenuAsync(
         juce::PopupMenu::Options().withTargetScreenArea(screenArea).withDeletionCheck(*this),
-        [this, screenArea, safe = juce::Component::SafePointer<VirusClassicPanel>(this)](int sel) {
-            if (safe == nullptr || sel == 0)
-                return;
-            if (sel == 20) {
-                processor_.midiCc().showMenu(
-                    std::vector<juce::String>{ "openam_unison_model", "openam_unison_body", "openam_unison_vintage" },
-                    *this, screenArea);
-                return;
-            }
-            if (sel >= 1 && sel <= 3) {
-                if (auto* p = processor_.apvts().getParameter("openam_unison_model")) {
-                    p->beginChangeGesture();
-                    p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(sel - 1)));
-                    p->endChangeGesture();
-                    processor_.pushUndoSnapshot("openam_unison_model");
-                }
-            } else if (sel == 10 || sel == 11) {
-                const char* id = (sel == 10) ? "openam_unison_body" : "openam_unison_vintage";
-                if (auto* p = processor_.apvts().getParameter(id)) {
-                    p->beginChangeGesture();
-                    p->setValueNotifyingHost(p->getValue() > 0.5f ? 0.0f : 1.0f);
-                    p->endChangeGesture();
-                    processor_.pushUndoSnapshot(id);
-                }
-            }
-            repaintRect(Rects::unisonZone().expanded(8.0f));
+        [safe = juce::Component::SafePointer<VirusClassicPanel>(this)](int sel) {
+            if (safe != nullptr && sel != 0)
+                safe->applyUnisonModelMenuResult(sel);
         });
 }
 

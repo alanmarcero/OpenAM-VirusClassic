@@ -41,6 +41,9 @@ public:
     int desiredLogicalHeight() const noexcept;
     void setDrawerMode(DrawerMode mode);
     DrawerMode drawerMode() const noexcept { return drawerMode_; }
+    // The ANALOG model menu and its result handler. The verify-ui check calls them.
+    juce::PopupMenu buildUnisonModelMenu();
+    void applyUnisonModelMenuResult(int sel);
     void setDeepEditTab(int tabIdx);
     void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
     void setReducedMotion(bool reduced) noexcept { reducedMotion_ = reduced; }

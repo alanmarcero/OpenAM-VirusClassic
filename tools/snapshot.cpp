@@ -135,6 +135,18 @@ int runVerifyUi() {
     ed->panel().setDrawerMode(virusclassic::ui::VirusClassicPanel::DrawerMode::Silicon);
     ed->panel().setDrawerMode(virusclassic::ui::VirusClassicPanel::DrawerMode::None);
 
+    {
+        auto analogMenu = ed->panel().buildUnisonModelMenu();
+        int lockItem = 0;
+        for (juce::PopupMenu::MenuItemIterator it(analogMenu); it.next();)
+            if (it.getItem().text == "Lock / CC / Value...")
+                lockItem = it.getItem().itemID;
+        if (lockItem != 0)
+            ed->panel().applyUnisonModelMenuResult(lockItem);
+        check(lockItem != 0 && juce::PopupMenu::dismissAllActiveMenus(),
+              "ANALOG menu has a Lock / CC / Value item that opens the parameter menu");
+    }
+
     // Confirm stereo and mono 2048-sample processBlock without NaN/Inf
     proc.prepareToPlay(48000.0, 512);
     juce::AudioBuffer<float> mono(1, 2048);
