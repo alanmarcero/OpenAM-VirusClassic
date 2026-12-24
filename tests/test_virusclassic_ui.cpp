@@ -435,6 +435,15 @@ void testOs490ParamsDeepEditAndUserBanks() {
     check(osc3Mode != nullptr && osc3Mode->minVal == 0 && osc3Mode->maxVal == 67 &&
               virusclassic::formatParamValue(*osc3Mode, 67) == "Wave 63",
           "osc3_mode spans 0..67 and formats Wave 63");
+    auto hostText = [](const char* id, int v) {
+        const auto* spec = virusclassic::findParamSpec(id);
+        return spec != nullptr ? virusclassic::formatParamValue(*spec, v) : juce::String();
+    };
+    check(hostText("clock_tempo", 57) == "120 BPM" && hostText("arp_swing", 127) == "75.0%" &&
+              hostText("arp_octave", 3) == "4" && hostText("flt_keyfollow_base", 36) == "C1" &&
+              hostText("lfo1_shape", 0) == "Sin" && hostText("lfo3_shape", 67) == "Wave 64" &&
+              hostText("mod1_dst1", 24) == "Cutoff" && hostText("lfo2_assign_dst", 122) == "ArpPattern",
+          "Host text shows OS 4.90 units, LFO shapes and destination names");
 
     // Toast sequence counter increments even for repeated identical messages
     proc.setStatusToast("Same");

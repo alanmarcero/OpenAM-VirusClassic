@@ -440,6 +440,25 @@ inline const ParamSpec* findParamSpecForPot(int hwPot) {
 
 // OS 4.90 names destinations 0..116 (ArpPattern). Higher values stay in the host range only.
 inline constexpr int kLastModDest = 116;
+// The LCD shows an arrow where these names have '>'.
+inline constexpr const char* kModDestNames[kLastModDest + 1] = {
+    "Off", "PatchVol", "ChannelVol", "Panorama", "Transpose", "Portamento", "Osc1Shape", "Osc1PlsWdh",
+    "Osc1WavSel", "Osc1Pitch", "Osc1Keyflw", "Osc2Shape", "Osc2PlsWdh", "Osc2WavSel", "Osc2Pitch",
+    "Osc2Detune", "Osc2FmAmt", "Osc2EnvAmt", "FmEnvAmt", "Osc2Keyflw", "OscBalance", "SubOscVol",
+    "OscMainVol", "NoiseVol", "Cutoff", "Cutoff2", "Filt1Reso", "Filt2Reso", "Flt1EnvAmt", "Flt2EnvAmt",
+    "Flt1Keyflw", "Flt2Keyflw", "FltBalance", "FltAttack", "FltDecay", "FltSustain", "FltSusTime",
+    "FltRelease", "AmpAttack", "AmpDecay", "AmpSustain", "AmpSusTime", "AmpRelease", "Lfo1Rate", "Lfo1Cont",
+    "Lfo1>Osc1", "Lfo1>Osc2", "Lfo1>PlsWd", "Lfo1>Reso", "Lfo1>FltGn", "Lfo2Rate", "Lfo2Cont", "Lfo2>Shape",
+    "Lfo2>Fm", "Lfo2>Cut1", "Lfo2>Cut2", "Lfo2>Pan", "Lfo3Rate", "Lfo3OscAmt", "UniDetune", "UniSpread",
+    "UniLfoPhs", "ChorusMix", "ChorusRate", "ChorusDpth", "ChorusDly", "ChorusFeed", "EffectSend",
+    "DelayTime", "DelayFeed", "DelayRate", "DelayDepth", "Osc1ShpVel", "Osc2ShpVel", "PlsWhdVel", "FmAmtVel",
+    "Flt1EnvVel", "Flt2EnvVel", "Reso1Vel", "Reso2Vel", "AmpVel", "PanVel", "Ass1Amt1", "Ass2Amt1",
+    "Ass2Amt2", "Ass3Amt1", "Ass3Amt2", "Ass3Amt3", "OscInitPhs", "PunchInt", "RingMod", "NoiseColor",
+    "DelayColor", "ABoostInt", "ABoostTune", "DistInt", "RingmodMix", "Osc3Volume", "Osc3Semi", "Osc3Detune",
+    "Lfo1AssAmt", "Lfo2AssAmt", "PhaserMix", "PhaserRate", "PhaserDept", "PhaserFreq", "PhaserFdbk",
+    "PhaserSprd", "RevbDecay", "RevDamping", "RevbColor", "RevPredely", "RevFeedbck", "SecBalance",
+    "ArpNoteLen", "ArpSwing", "ArpPattern"
+};
 
 inline int boardValueFor(const ParamSpec& s, int v) {
     const int clamped = std::clamp(v, s.minVal, s.maxVal);
@@ -456,8 +475,20 @@ inline juce::String formatParamValue(const ParamSpec& s, int v) {
             return kOsc3Base[clamped];
         return "Wave " + juce::String(clamped - 4);
     }
+    if (std::strcmp(s.id, "clock_tempo") == 0)
+        return juce::String(clamped + 63) + " BPM";
+    if (std::strcmp(s.id, "arp_swing") == 0)
+        return juce::String(50.0 + clamped * 25.0 / 127.0, 1) + "%";
+    if (std::strcmp(s.id, "arp_octave") == 0)
+        return juce::String(clamped + 1);
+    // The OS 4.90 note table runs C-2..G8, so middle C (60) is C3.
+    if (std::strcmp(s.id, "flt_keyfollow_base") == 0)
+        return juce::MidiMessage::getMidiNoteName(clamped, true, true, 3);
+    if (std::strcmp(s.id, "lfo1_shape") == 0 || std::strcmp(s.id, "lfo2_shape") == 0
+        || std::strcmp(s.id, "lfo3_shape") == 0)
+        return (clamped < 6) ? juce::String(kLfoShapeBaseNames[clamped]) : ("Wave " + juce::String(clamped - 3));
     if (s.minVal == 0 && s.maxVal == 122)
-        return (clamped == 0) ? "Off" : ("Dest " + juce::String(clamped));
+        return kModDestNames[std::min(clamped, kLastModDest)];
     if (s.bipolar) {
         const int signedV = clamped - 64;
         return (signedV > 0) ? ("+" + juce::String(signedV)) : juce::String(signedV);
