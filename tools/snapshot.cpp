@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <utility>
 
@@ -159,6 +160,41 @@ double maxFxRing(double maxAfterSec) {
     return -1.0;
 }
 
+// Plays a 2 s note at velocity 127 with a 0 amp release through the given raw effect values.
+// Returns the peak in dBFS over the 0.1 s that starts 0.5 s after note-off.
+float fxLevelAfterNoteOff(std::initializer_list<std::pair<const char*, int>> fx) {
+    constexpr double kSr = 48000.0;
+    constexpr int kBlock = 256;
+    OpenAMVirusClassicProcessor proc;
+    proc.prepareToPlay(kSr, kBlock);
+    juce::AudioBuffer<float> buf(2, kBlock);
+    juce::MidiBuffer midi;
+    auto render = [&](double seconds) {
+        float peak = 0.0f;
+        for (int b = 0; b < static_cast<int>(seconds * kSr) / kBlock; ++b) {
+            buf.clear();
+            proc.processBlock(buf, midi);
+            midi.clear();
+            peak = std::max({ peak, buf.getMagnitude(0, 0, kBlock), buf.getMagnitude(1, 0, kBlock) });
+        }
+        return peak;
+    };
+    auto apply = [&](std::initializer_list<std::pair<const char*, int>> settings) {
+        for (const auto& [id, value] : settings)
+            if (auto* p = proc.apvts().getParameter(id))
+                p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(value)));
+    };
+    render(0.5);
+    apply({ { "amp_attack", 0 }, { "amp_sustain", 127 }, { "amp_release", 0 }, { "chorus_mix", 0 }, { "phaser_mix", 0 } });
+    apply(fx);
+    render(0.5);
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+    render(2.0);
+    midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+    render(0.5);
+    return juce::Decibels::gainToDecibels(render(0.1), -200.0f);
+}
+
 int runVerifyUi() {
     int fails = 0;
     auto check = [&](bool cond, const char* msg) {
@@ -214,6 +250,13 @@ int runVerifyUi() {
             finite = false;
     }
     check(finite && midi.isEmpty(), "Mono 2048-sample processBlock finite and clears midi");
+
+    const float delayLevel = fxLevelAfterNoteOff({ { "delay_rev_mode", 1 }, { "delay_rev_send", 100 }, { "delay_time", 40 },
+                                                   { "delay_feedback", 100 }, { "delay_clock", 0 } });
+    const float reverbLevel = fxLevelAfterNoteOff({ { "delay_rev_mode", 2 }, { "delay_rev_send", 100 }, { "reverb_decay", 127 } });
+    std::printf("0.5 s after note-off: delay %.1f dBFS, reverb %.1f dBFS\n", delayLevel, reverbLevel);
+    check(delayLevel > -60.0f, "Delay at send 100, time 40, feedback 100 leaves echoes 0.5 s after note-off");
+    check(reverbLevel > -60.0f, "Reverb at decay 127 leaves a tail 0.5 s after note-off");
 
     // A 0 dBFS note with the longest release through the maximum effects ends within the reported tail.
     const double tail = proc.getTailLengthSeconds();
