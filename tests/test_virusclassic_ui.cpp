@@ -351,6 +351,23 @@ void testParamLockingSysexAndStateRoundTrip() {
     check(wide[102] == 4u, "C033 input select 4 survives a host state round trip");
 }
 
+void testMultiPartMixerAddressesParts() {
+    // Factory multi 0 puts Part 11 on MIDI channel 14, so a CC on channel 11 reaches no part.
+    OpenAMVirusClassicProcessor mp;
+    mp.prepareToPlay(48000.0, 512);
+    mp.selectBankAndProgram(8, 0, false);
+    mp.forceRenderBoardMs(800);
+    setParamInt(mp, "part11_vol", 13);
+    setParamInt(mp, "part11_pan", 7);
+    juce::AudioBuffer<float> buf(2, 512);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < 16; ++i)
+        mp.processBlock(buf, midi);
+    mp.forceRenderBoardMs(200);
+    check(mp.readSysRamByteForTest(0x0C07u) == 13u && mp.readSysRamByteForTest(0x0C0Au) == 7u,
+          "Part 11 Vol and Pan reach multi part 11 (sysRam 0x0C07 / 0x0C0A)");
+}
+
 void testOs490ParamsDeepEditAndUserBanks() {
     OpenAMVirusClassicProcessor proc;
     proc.prepareToPlay(48000.0, 128);
@@ -1380,6 +1397,7 @@ int main() {
     testReviewFixups();
     testBundledPresetBanks();
     testLookaheadAuxPdcAndResetRace();
+    testMultiPartMixerAddressesParts();
     std::printf("test_virusclassic_ui: %d checks, %d failures (%s)\n",
                 gChecks, gFails, gFails == 0 ? "PASS" : "FAIL");
     return gFails == 0 ? 0 : 1;

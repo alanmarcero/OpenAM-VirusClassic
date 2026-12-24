@@ -883,14 +883,14 @@ void OpenAMVirusClassicProcessor::sendParamToBoard(const virusclassic::ParamSpec
         }
         return;
     }
-    if (spec.page == virusclassic::ParamPage::MultiPartVol) {
-        const uint8_t cc[3] = { static_cast<uint8_t>(0xB0u | (spec.index & 0x0Fu)), 7u, static_cast<uint8_t>(clamped & 0x7Fu) };
-        board_->pushMidiMessage(cc, 3);
-        return;
-    }
-    if (spec.page == virusclassic::ParamPage::MultiPartPan) {
-        const uint8_t cc[3] = { static_cast<uint8_t>(0xB0u | (spec.index & 0x0Fu)), 10u, static_cast<uint8_t>(clamped & 0x7Fu) };
-        board_->pushMidiMessage(cc, 3);
+    if (spec.page == virusclassic::ParamPage::MultiPartVol || spec.page == virusclassic::ParamPage::MultiPartPan) {
+        // Address the part, not a MIDI channel. Parts in a multi can share a channel.
+        const uint8_t param = (spec.page == virusclassic::ParamPage::MultiPartVol) ? 7u : 10u;
+        uint8_t syx[11]{};
+        const int n = virusclassic::buildParamChangeSysex(virusclassic::ParamPage::PageA, spec.index, param,
+                                                          static_cast<uint8_t>(clamped), syx);
+        if (n > 0)
+            board_->pushMidiMessage(syx, static_cast<size_t>(n));
         return;
     }
     const uint8_t part = (spec.page == virusclassic::ParamPage::PageC) ? 0x00u : activePart;
