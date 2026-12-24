@@ -484,6 +484,9 @@ inline juce::String formatParamValue(const ParamSpec& s, int v) {
     // The OS 4.90 note table runs C-2..G8, so middle C (60) is C3.
     if (std::strcmp(s.id, "flt_keyfollow_base") == 0)
         return juce::MidiMessage::getMidiNoteName(clamped, true, true, 3);
+    // OS 4.90 shows Sin, Tri, then Wave 3 to 64.
+    if (std::strcmp(s.id, "osc1_wave") == 0 || std::strcmp(s.id, "osc2_wave") == 0)
+        return (clamped < 2) ? juce::String(kLfoShapeBaseNames[clamped]) : ("Wave " + juce::String(clamped + 1));
     if (std::strcmp(s.id, "lfo1_shape") == 0 || std::strcmp(s.id, "lfo2_shape") == 0
         || std::strcmp(s.id, "lfo3_shape") == 0)
         return (clamped < 6) ? juce::String(kLfoShapeBaseNames[clamped]) : ("Wave " + juce::String(clamped - 3));
