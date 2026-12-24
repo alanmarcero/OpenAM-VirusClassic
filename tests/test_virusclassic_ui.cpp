@@ -204,6 +204,16 @@ void testContextMenuAndGestures() {
     ed->panel().releaseAllPerformanceInputs();
     check(spy.begins == 2 && spy.ends == 2, "1:1 automation gesture pairing closed on focusLost/release");
     cutoff->removeListener(&spy);
+
+    auto& panel = ed->panel();
+    int twoLineTips = 0;
+    for (const auto& sd : virusclassic::ui::switchDefs()) {
+        const juce::Point<float> pt(sd.cx, sd.cy);
+        panel.mouseMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), pt, {}, 0.0f, 0.0f, 0.0f,
+                                         0.0f, 0.0f, &panel, &panel, juce::Time(), pt, juce::Time(), 0, false));
+        twoLineTips += (sd.label2[0] != '\0' && panel.getTooltip() == juce::String(sd.label) + " " + sd.label2) ? 1 : 0;
+    }
+    check(twoLineTips == 5, "ENV MODE, FILT 1 MODE, FILT 2 MODE and FILTER ROUTING tooltips show both caption lines");
 }
 
 void testParamLockingSysexAndStateRoundTrip() {

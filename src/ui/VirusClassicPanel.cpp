@@ -1764,7 +1764,7 @@ void VirusClassicPanel::updateHover(juce::Point<float> pt) {
         setTooltip("Click to cycle Unison Model; right-click for Body Anchor & Vintage Trim options");
     } else if (hs >= 0) {
         const auto& sd = switchDefs()[static_cast<size_t>(hs)];
-        setTooltip(sd.label[0] != '\0' ? juce::String(sd.label) : juce::String(sd.capText));
+        setTooltip(sd.label[0] != '\0' ? (juce::String(sd.label) + " " + sd.label2).trimEnd() : juce::String(sd.capText));
     } else {
         setTooltip({});
     }
