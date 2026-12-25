@@ -1459,6 +1459,7 @@ void testLookaheadAuxPdcAndResetRace() {
 } // namespace
 
 int main() {
+    juce::JUCEApplicationBase::createInstance = []() -> juce::JUCEApplicationBase* { return nullptr; };
     juce::ScopedJuceInitialiser_GUI gui;
     testQwertyMapAndModifiers();
     testWheelsAndPanic();
