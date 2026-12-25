@@ -271,6 +271,7 @@ int runVerifyUi() {
 } // namespace
 
 int main(int argc, char** argv) {
+    juce::JUCEApplicationBase::createInstance = []() -> juce::JUCEApplicationBase* { return nullptr; };
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc > 1 && std::strcmp(argv[1], "--verify-ui") == 0)
         return runVerifyUi();
