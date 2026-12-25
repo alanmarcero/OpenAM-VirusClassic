@@ -1,5 +1,10 @@
 # OpenAM-VirusClassic changes
 
+## 1.0.4
+- The switch tooltips show both caption lines. FILTER ROUTING showed "FILTER", ENV MODE showed "ENV", and FILT 1 MODE and FILT 2 MODE showed the same text as the FILT 1 and FILT 2 select buttons.
+- Osc 1 and Osc 2 Wave Sel use the wave names of the OS 4.90 display: Sin, Tri, then Wave 3 to Wave 64. The host text, the WAVE SEL / PW tooltip and the Deep Edit OSC 1 WAVE and OSC 2 WAVE knobs showed the raw value 0 to 63. Typing a shown name, such as "Wave 12", sets that wave. Saved patches and automation keep their values.
+- Osc 3 Mode numbers its waves Wave 3 to Wave 64, as the OS 4.90 display does. It showed Wave 2 to Wave 63, one below the number that the LFO shapes and the Wave Sel text give the same wave. Saved patches and automation keep their values.
+
 ## 1.0.3
 - The delay and reverb add their wet signal. The emulated DSP read the DMA status register as 0, so the OS 4.90 effect code returned early on every pass, and raising Delay/Rev Send only lowered the dry signal. A note at send 100 leaves -19.4 dBFS of delay and -2.0 dBFS of reverb 0.5 s after note-off.
 - The delay and reverb use CPU whenever Delay/Rev Mode is on, even at send 0. The emulated DSP does about 9% more work with the delay on and about a third more with the reverb on. Every program in Alan M Bank A has the delay on at send 0.
