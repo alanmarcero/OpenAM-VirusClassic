@@ -1,5 +1,8 @@
 # OpenAM-VirusClassic changes
 
+## 1.0.6
+- Reserve a 16 MB stack on MSVC for console test tools and set JUCEApplicationBase::createInstance in test_virusclassic_ui.
+
 ## 1.0.5
 - Set JUCEApplicationBase::createInstance in OpenAMVirusClassicShot before GUI initialization for headless X11 menu verification.
 
