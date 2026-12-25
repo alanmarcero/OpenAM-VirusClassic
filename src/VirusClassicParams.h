@@ -473,7 +473,7 @@ inline juce::String formatParamValue(const ParamSpec& s, int v) {
         static constexpr const char* kOsc3Base[6] = { "Off", "Slave", "Saw", "Pulse", "Sin", "Tri" };
         if (clamped < 6)
             return kOsc3Base[clamped];
-        return "Wave " + juce::String(clamped - 4);
+        return "Wave " + juce::String(clamped - 3);
     }
     if (std::strcmp(s.id, "clock_tempo") == 0)
         return juce::String(clamped + 63) + " BPM";

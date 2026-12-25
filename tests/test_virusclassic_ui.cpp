@@ -443,8 +443,9 @@ void testOs490ParamsDeepEditAndUserBanks() {
           "phaser_mode is 6-stage 0-based with default 3");
     const auto* osc3Mode = virusclassic::findParamSpec("osc3_mode");
     check(osc3Mode != nullptr && osc3Mode->minVal == 0 && osc3Mode->maxVal == 67 &&
-              virusclassic::formatParamValue(*osc3Mode, 67) == "Wave 63",
-          "osc3_mode spans 0..67 and formats Wave 63");
+              virusclassic::formatParamValue(*osc3Mode, 6) == "Wave 3" &&
+              virusclassic::formatParamValue(*osc3Mode, 67) == "Wave 64",
+          "osc3_mode spans 0..67 and formats Wave 3 to Wave 64, as the OS 4.90 LCD shows");
     auto hostText = [](const char* id, int v) {
         const auto* spec = virusclassic::findParamSpec(id);
         return spec != nullptr ? virusclassic::formatParamValue(*spec, v) : juce::String();
