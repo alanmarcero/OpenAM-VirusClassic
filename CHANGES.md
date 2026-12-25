@@ -1,5 +1,8 @@
 # OpenAM-VirusClassic changes
 
+## 1.0.5
+- Set JUCEApplicationBase::createInstance in OpenAMVirusClassicShot before GUI initialization for headless X11 menu verification.
+
 ## 1.0.4
 - The switch tooltips show both caption lines. FILTER ROUTING showed "FILTER", ENV MODE showed "ENV", and FILT 1 MODE and FILT 2 MODE showed the same text as the FILT 1 and FILT 2 select buttons.
 - Osc 1 and Osc 2 Wave Sel use the wave names of the OS 4.90 display: Sin, Tri, then Wave 3 to Wave 64. The host text, the WAVE SEL / PW tooltip and the Deep Edit OSC 1 WAVE and OSC 2 WAVE knobs showed the raw value 0 to 63. Typing a shown name, such as "Wave 12", sets that wave. Saved patches and automation keep their values.
