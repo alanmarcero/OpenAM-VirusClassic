@@ -438,7 +438,13 @@ public:
             }
             if (count <= 260) {
                 const int step = count <= 130 ? 5 : 10;
-                const int anchor = (lo == 0 && hi == 254) ? 127 : 0;
+                const int mid = (lo + hi + 1) / 2;
+                const auto midTxt = parameter.getText(parameter.convertTo0to1(static_cast<float>(mid)), 16).trim();
+                const bool bipolarMid = (lo == 0 && (hi == 127 || hi == 254))
+                                        && (midTxt == "0" || midTxt == "+0" || midTxt == "00"
+                                            || midTxt == "+00" || midTxt.equalsIgnoreCase("center")
+                                            || midTxt.equalsIgnoreCase("c"));
+                const int anchor = (lo == 0 && hi == 254) ? 127 : (bipolarMid ? mid : 0);
                 int prev = lo - 1;
                 auto pushInt = [&](int v) {
                     v = juce::jlimit(lo, hi, v);
@@ -523,10 +529,11 @@ public:
         auto *entry = find(id);
         if (entry == nullptr)
             return;
+        const auto curText = entry->parameter.getCurrentValueAsText();
         auto *aw = new juce::AlertWindow("Enter Value: " + entry->parameter.getName(64),
-                                         "Current: " + entry->parameter.getCurrentValueAsText(),
+                                         "Current: " + curText,
                                          juce::MessageBoxIconType::NoIcon, &anchor);
-        aw->addTextEditor("val", juce::String(entry->effectiveValue()), "Value:");
+        aw->addTextEditor("val", curText, "Value:");
         aw->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
         aw->enterModalState(true,
@@ -541,12 +548,10 @@ public:
                 const auto txt = safeAw->getTextEditorContents("val").trim();
                 if (txt.isEmpty())
                     return;
-                const float rawVal = txt.getFloatValue();
-                if (!std::isfinite(rawVal))
+                const float norm = e->parameter.getValueForText(txt);
+                if (!std::isfinite(norm))
                     return;
-                const auto rng = e->parameter.getNormalisableRange();
-                const float parsed = std::clamp(rawVal, rng.start, rng.end);
-                setNormalizedParam(*e, e->parameter.convertTo0to1(parsed));
+                setNormalizedParam(*e, std::clamp(norm, 0.0f, 1.0f));
             }),
             true);
     }

@@ -9,7 +9,9 @@ namespace {
 
 constexpr float kDefaultScale = 1440.0f / virusclassic::ui::kBaseW;
 
-bool isTextEditorFocused() {
+bool isModalOrTextFocused() {
+    if (juce::Component::getCurrentlyModalComponent() != nullptr)
+        return true;
     auto* focused = juce::Component::getCurrentlyFocusedComponent();
     return focused != nullptr && dynamic_cast<juce::TextEditor*>(focused) != nullptr;
 }
@@ -68,6 +70,15 @@ OpenAMVirusClassicEditor::OpenAMVirusClassicEditor(OpenAMVirusClassicProcessor& 
 
 OpenAMVirusClassicEditor::~OpenAMVirusClassicEditor() {
     juce::PopupMenu::dismissAllActiveMenus();
+    stopAuditionAndPerformance();
+    tooltipWindow_.reset();
+    fileChooser_.reset();
+    patchBrowser_.reset();
+    settingsDialog_.reset();
+}
+
+void OpenAMVirusClassicEditor::stopAuditionAndPerformance() {
+    ++auditionGen_;
     if (auditionActive_) {
         auditionActive_ = false;
         processor_.sendUiNoteOff(48, 0);
@@ -75,10 +86,8 @@ OpenAMVirusClassicEditor::~OpenAMVirusClassicEditor() {
         processor_.sendUiNoteOff(60, 0);
     }
     panel_.releaseAllPerformanceInputs();
-    tooltipWindow_.reset();
-    fileChooser_.reset();
-    patchBrowser_.reset();
-    settingsDialog_.reset();
+    if (std::abs(processor_.pitchBendNow.load(std::memory_order_relaxed)) > 1e-5f)
+        processor_.sendUiPitchWheel(0.0f, 0);
 }
 
 virusclassic::ui::VirusClassicPanel::Callbacks OpenAMVirusClassicEditor::makePanelCallbacks() {
@@ -167,28 +176,30 @@ void OpenAMVirusClassicEditor::resized() {
 void OpenAMVirusClassicEditor::promptLoadRomFile() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
         "Select Virus Classic / Virus B OS 4.90 ROM (.zip, .mid, .bin)", juce::File(), "*.zip;*.mid;*.bin");
+    const juce::Component::SafePointer<OpenAMVirusClassicEditor> safe(this);
     fileChooser_->launchAsync(
         juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [this, safe = juce::Component::SafePointer<OpenAMVirusClassicEditor>(this)](const juce::FileChooser& fc) {
+        [safe](const juce::FileChooser& fc) {
             if (safe == nullptr)
                 return;
             const auto f = fc.getResult();
-            if (f.existsAsFile()) {
-                processor_.loadRomFromFile(f);
-                panel_.refreshFromProcessor();
-                if (patchBrowser_ != nullptr) patchBrowser_->reload();
-                if (settingsDialog_ != nullptr) settingsDialog_->refreshLiveStatus();
-            }
+            if (!f.existsAsFile())
+                return;
+            safe->processor_.loadRomFromFile(f);
+            safe->panel_.refreshFromProcessor();
+            if (safe->patchBrowser_ != nullptr) safe->patchBrowser_->reload();
+            if (safe->settingsDialog_ != nullptr) safe->settingsDialog_->refreshLiveStatus();
         });
 }
 
 void OpenAMVirusClassicEditor::promptLoadRomPair() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
         "Select BOTH Virus Classic .mid ROM files (first + second)", juce::File(), "*.mid");
+    const juce::Component::SafePointer<OpenAMVirusClassicEditor> safe(this);
     fileChooser_->launchAsync(
         juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
             | juce::FileBrowserComponent::canSelectMultipleItems,
-        [this, safe = juce::Component::SafePointer<OpenAMVirusClassicEditor>(this)](const juce::FileChooser& fc) {
+        [safe](const juce::FileChooser& fc) {
             if (safe == nullptr)
                 return;
             const auto files = fc.getResults();
@@ -200,26 +211,27 @@ void OpenAMVirusClassicEditor::promptLoadRomPair() {
                 first.getFileName().toLowerCase().contains("second")) {
                 std::swap(first, second);
             }
-            processor_.loadRomFromMidPair(first, second);
-            panel_.refreshFromProcessor();
-            if (patchBrowser_ != nullptr) patchBrowser_->reload();
-            if (settingsDialog_ != nullptr) settingsDialog_->refreshLiveStatus();
+            safe->processor_.loadRomFromMidPair(first, second);
+            safe->panel_.refreshFromProcessor();
+            if (safe->patchBrowser_ != nullptr) safe->patchBrowser_->reload();
+            if (safe->settingsDialog_ != nullptr) safe->settingsDialog_->refreshLiveStatus();
         });
 }
 
 void OpenAMVirusClassicEditor::promptImportSyx() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
         "Import Virus Classic SysEx (.syx)", juce::File(), "*.syx");
+    const juce::Component::SafePointer<OpenAMVirusClassicEditor> safe(this);
     fileChooser_->launchAsync(
         juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [this, safe = juce::Component::SafePointer<OpenAMVirusClassicEditor>(this)](const juce::FileChooser& fc) {
+        [safe](const juce::FileChooser& fc) {
             if (safe == nullptr)
                 return;
             const auto f = fc.getResult();
-            if (f.existsAsFile() && processor_.importSysexFile(f)) {
-                panel_.refreshFromProcessor();
-                if (patchBrowser_ != nullptr) patchBrowser_->reload();
-            }
+            if (!f.existsAsFile() || !safe->processor_.importSysexFile(f))
+                return;
+            safe->panel_.refreshFromProcessor();
+            if (safe->patchBrowser_ != nullptr) safe->patchBrowser_->reload();
         });
 }
 
@@ -228,9 +240,10 @@ void OpenAMVirusClassicEditor::promptExportSyx() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
         isMulti ? "Export Current Multi Patch (.syx)" : "Export Current Single Patch (.syx)",
         juce::File(), "*.syx");
+    const juce::Component::SafePointer<OpenAMVirusClassicEditor> safe(this);
     fileChooser_->launchAsync(
         juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-        [this, isMulti, safe = juce::Component::SafePointer<OpenAMVirusClassicEditor>(this)](const juce::FileChooser& fc) {
+        [safe, isMulti](const juce::FileChooser& fc) {
             if (safe == nullptr)
                 return;
             auto dest = fc.getResult();
@@ -238,10 +251,10 @@ void OpenAMVirusClassicEditor::promptExportSyx() {
                 return;
             if (!dest.hasFileExtension(".syx"))
                 dest = dest.withFileExtension(".syx");
-            const bool ok = isMulti ? processor_.exportCurrentMultiSysex(dest)
-                                    : processor_.exportCurrentSingleSysex(dest);
+            const bool ok = isMulti ? safe->processor_.exportCurrentMultiSysex(dest)
+                                    : safe->processor_.exportCurrentSingleSysex(dest);
             if (ok)
-                processor_.setStatusToast("Exported " + dest.getFileName());
+                safe->processor_.setStatusToast("Exported " + dest.getFileName());
         });
 }
 
@@ -314,7 +327,7 @@ void OpenAMVirusClassicEditor::togglePatchBrowser() {
             });
         };
         cb.onStopAudition = [this]() {
-            ++auditionGen_;
+            stopAuditionAndPerformance();
             processor_.uiPanic();
         };
         cb.onSavePatch = [this](const juce::String& name, const juce::String& cat) {
@@ -353,7 +366,11 @@ void OpenAMVirusClassicEditor::togglePatchBrowser() {
         cb.onDuplicateUserBank = [this](const juce::String& bankId) { processor_.duplicateUserPatchBank(bankId); };
         cb.onDeleteUserBank = [this](const juce::String& bankId) { processor_.deleteUserPatchBank(bankId); };
         cb.onRescan = [this]() { processor_.rebuildPatchManagerBanks(); };
-        cb.onClose = [this]() { grabKeyboardFocus(); resized(); };
+        cb.onClose = [this]() {
+            stopAuditionAndPerformance();
+            grabKeyboardFocus();
+            resized();
+        };
 
         patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
         patchBrowser_->setNativeCategories(
@@ -367,9 +384,12 @@ void OpenAMVirusClassicEditor::togglePatchBrowser() {
     }
     const bool show = !patchBrowser_->isVisible();
     if (show) {
+        panel_.releaseAllPerformanceInputs();
         processor_.rebuildPatchManagerBanks();
         patchBrowser_->reload();
     }
+    if (!show)
+        stopAuditionAndPerformance();
     patchBrowser_->setVisible(show);
     if (show) {
         patchBrowser_->toFront(true);
@@ -448,9 +468,12 @@ void OpenAMVirusClassicEditor::toggleSettingsDialog() {
 }
 
 bool OpenAMVirusClassicEditor::keyPressed(const juce::KeyPress& key) {
+    if (juce::Component::getCurrentlyModalComponent() != nullptr)
+        return false;
     const bool overlayOpen = (patchBrowser_ != nullptr && patchBrowser_->isVisible()) ||
                              (settingsDialog_ != nullptr && settingsDialog_->isVisible());
     if (key == juce::KeyPress::escapeKey) {
+        stopAuditionAndPerformance();
         if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
             patchBrowser_->setVisible(false);
             return true;
@@ -459,11 +482,10 @@ bool OpenAMVirusClassicEditor::keyPressed(const juce::KeyPress& key) {
             settingsDialog_->setVisible(false);
             return true;
         }
-        panel_.releaseAllPerformanceInputs();
         processor_.uiPanic();
         return true;
     }
-    if (isTextEditorFocused() || overlayOpen)
+    if (isModalOrTextFocused() || overlayOpen)
         return false;
     const auto mods = key.getModifiers();
     const int code = key.getKeyCode();
@@ -484,14 +506,16 @@ bool OpenAMVirusClassicEditor::keyPressed(const juce::KeyPress& key) {
 }
 
 bool OpenAMVirusClassicEditor::keyStateChanged(bool) {
-    if (!qwertyEnabled_ || isTextEditorFocused())
+    if (!qwertyEnabled_)
         return false;
-    if ((patchBrowser_ != nullptr && patchBrowser_->isVisible()) ||
-        (settingsDialog_ != nullptr && settingsDialog_->isVisible()))
-        return false;
+    const bool blocked = isModalOrTextFocused() ||
+                         (patchBrowser_ != nullptr && patchBrowser_->isVisible()) ||
+                         (settingsDialog_ != nullptr && settingsDialog_->isVisible());
+    const auto mods = blocked
+        ? juce::ModifierKeys(juce::ModifierKeys::commandModifier)
+        : juce::ModifierKeys::getCurrentModifiersRealtime();
     return panel_.syncQwertyKeys(
-        [](int kc) { return juce::KeyPress::isKeyCurrentlyDown(kc); },
-        juce::ModifierKeys::getCurrentModifiersRealtime());
+        [](int kc) { return juce::KeyPress::isKeyCurrentlyDown(kc); }, mods);
 }
 
 void OpenAMVirusClassicEditor::focusLost(FocusChangeType) {

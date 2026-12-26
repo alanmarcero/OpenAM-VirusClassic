@@ -1217,6 +1217,16 @@ void OpenAMVirusClassicProcessor::publishTelemetryLocked(uint64_t dAct, uint64_t
     dst.hasEditBuffer = hw.booted && board_->readEditBuffer(dst.editBuffer);
     if (dst.hasEditBuffer)
         maskBytes7Bit(dst.editBuffer, sizeof(dst.editBuffer));
+    dst.hasMultiParts = hw.booted && multiPcState_ == MultiPcState::Idle &&
+                        readSysRamPageCMode(*board_) == 2u &&
+                        board_->sysRam.size() >= 0x1200u &&
+                        (board_->sysRam[0x0200u] & 0x80u) == 0u;
+    if (dst.hasMultiParts) {
+        for (size_t p = 0; p < 16u; ++p) {
+            dst.multiPartVol[p] = board_->sysRam[0x0200u + p * 0x100u + 7u] & 0x7Fu;
+            dst.multiPartPan[p] = board_->sysRam[0x0200u + p * 0x100u + 10u] & 0x7Fu;
+        }
+    }
     int lcdBank = -1;
     int lcdProg = -1;
     if (hw.booted && multiPcState_ == MultiPcState::Idle &&
@@ -1637,6 +1647,8 @@ void OpenAMVirusClassicProcessor::applyBankAndProgramUiState(int bank, int prog,
         savedEditBuffer_ = data256;
     }
     clearUserPatchLabel();
+    if (bank == 8)
+        hasLastSyncedMultiParts_.store(false, std::memory_order_release);
     if (bank < 8)
         applyEditBufferToApvts(data256.data(), preserveLocked);
 
@@ -2109,11 +2121,56 @@ bool OpenAMVirusClassicProcessor::exportCurrentMultiSysex(const juce::File& file
 }
 
 void OpenAMVirusClassicProcessor::syncLiveEditBufferToApvts(const UiSnapshot& snap) {
-    if (!snap.booted || !snap.hasEditBuffer || snap.currentBank >= 8)
+    if (!snap.booted)
         return;
     if (pendingEditCommit_.load(std::memory_order_acquire)
         || cmdFifo_.getNumReady() > 0
         || lastSession_.hasActiveGesture())
+        return;
+    if (snap.currentBank == 8) {
+        if (!snap.hasMultiParts)
+            return;
+        std::array<uint8_t, 32> liveMulti{};
+        for (size_t p = 0; p < 16u; ++p) {
+            liveMulti[p] = snap.multiPartVol[p] & 0x7Fu;
+            liveMulti[16u + p] = snap.multiPartPan[p] & 0x7Fu;
+        }
+        const bool firstMultiSync = !hasLastSyncedMultiParts_.load(std::memory_order_acquire);
+        if (!firstMultiSync && liveMulti == lastSyncedMultiParts_)
+            return;
+        const auto prevMulti = lastSyncedMultiParts_;
+        lastSyncedMultiParts_ = liveMulti;
+        hasLastSyncedMultiParts_.store(true, std::memory_order_release);
+
+        const ScopedParamSync sync(*this, kSyncModeAdopt);
+        const auto suppress = lastSession_.suppressMarkingDirty();
+        for (size_t i = 0; i < paramSpecList_.size(); ++i) {
+            const auto* s = paramSpecList_[i];
+            if (s->page != virusclassic::ParamPage::MultiPartVol &&
+                s->page != virusclassic::ParamPage::MultiPartPan)
+                continue;
+            if (midiCc_.isLocked(paramCcEntryList_[i]))
+                continue;
+            const size_t slot = (s->page == virusclassic::ParamPage::MultiPartVol)
+                                    ? static_cast<size_t>(s->index)
+                                    : (16u + static_cast<size_t>(s->index));
+            if (slot >= liveMulti.size())
+                continue;
+            const uint8_t curByte = liveMulti[slot];
+            if (!firstMultiSync && curByte == prevMulti[slot])
+                continue;
+            const int val = std::clamp(static_cast<int>(curByte), s->minVal, s->maxVal);
+            if (auto* p = apvts_.getParameter(s->id)) {
+                const float norm = std::clamp(p->convertTo0to1(static_cast<float>(val)), 0.0f, 1.0f);
+                const int curApvts = juce::roundToInt(p->convertFrom0to1(p->getValue()));
+                if (curApvts != val)
+                    p->setValueNotifyingHost(norm);
+                syncSnapshotVals_[i].store(val, std::memory_order_relaxed);
+            }
+        }
+        return;
+    }
+    if (!snap.hasEditBuffer || snap.currentBank >= 8)
         return;
     std::array<uint8_t, 256> live{};
     std::memcpy(live.data(), snap.editBuffer, live.size());
