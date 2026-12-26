@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -589,8 +590,10 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
         board.renderHostBlock(tmpL.data(), tmpR.data(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 24000);
         const double idleWall = std::chrono::duration<double>(std::chrono::steady_clock::now() - ti0).count();
         const uint64_t dAct = board.dsp.totalInsns - act0, dIdl = board.dsp.idleInsns - idl0;
-        std::cout << "[INFO] Idle (0 voices) CPU=" << (idleWall / 0.5 * 100.0) << "% dspLoad="
-                  << (100.0 * double(dAct) / std::max(1.0, double(dAct + dIdl))) << "%\n";
+        const double idleCpuPct = idleWall / 0.5 * 100.0;
+        const double idleDspPct = 100.0 * double(dAct) / std::max(1.0, double(dAct + dIdl));
+        std::cout << "[INFO] Idle (0 voices) CPU=" << idleCpuPct << "% dspLoad=" << idleDspPct << "%\n";
+        check(idleDspPct < 10.0, "Idle DSP56362 silicon load stays below 10%");
 #if defined(__SANITIZE_THREAD__)
         constexpr bool kRunningUnderTsan = true;
 #elif defined(__has_feature)
@@ -602,10 +605,12 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
 #else
         constexpr bool kRunningUnderTsan = false;
 #endif
+        const bool isSharedCiVm = std::getenv("CI") != nullptr || std::getenv("GITHUB_ACTIONS") != nullptr;
+        const double maxIdleCpuPct = isSharedCiVm ? 40.0 : 25.0;
         if (kRunningUnderTsan)
-            std::cout << "[INFO] Skipping idle CPU < 25% check under ThreadSanitizer overhead\n";
+            std::cout << "[INFO] Skipping idle wall-clock CPU check under ThreadSanitizer overhead\n";
         if (!kRunningUnderTsan)
-            check((idleWall / 0.5 * 100.0) < 25.0, "Idle single-core CPU stays well below real-time (< 25%)");
+            check(idleCpuPct < maxIdleCpuPct, "Idle single-core CPU stays well below real-time");
     }
 
     // Trigger a 12-note lush chord across 2 octaves on A000 AutoBendBC and benchmark real-time CPU load.
