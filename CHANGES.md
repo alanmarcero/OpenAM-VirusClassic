@@ -1,5 +1,10 @@
 # OpenAM-VirusClassic changes
 
+## 1.0.7
+- Added Single vs Multi `.syx` export tooltips, section-qualified stepper and switch tooltips, Unison model and `[CC n]` knob tooltips, wheel/meter tooltips, and `Osc 3 Detune` UI labels.
+- Synchronized Multi Mix strip levels and pans from live emulated RAM, linked `F1+F2` right-click Value edits across both filters, and widened the `A>B` toolbar button.
+- Direct value entry parses formatted parameter values, async file choosers use `SafePointer`, and resetting to default clears active MIDI CC overrides.
+
 ## 1.0.6
 - Reserve a 16 MB stack on MSVC for console test tools and set JUCEApplicationBase::createInstance in test_virusclassic_ui.
 
