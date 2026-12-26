@@ -42,6 +42,7 @@ private:
     void promptImportSyx();
     void promptExportSyx();
     void promptExportZip();
+    void stopAuditionAndPerformance();
     void togglePatchBrowser();
     void toggleSettingsDialog();
 

@@ -207,13 +207,190 @@ void testContextMenuAndGestures() {
 
     auto& panel = ed->panel();
     int twoLineTips = 0;
+    int bareSymbolTips = 0;
+    int sectionQualifiedSingleTips = 0;
     for (const auto& sd : virusclassic::ui::switchDefs()) {
         const juce::Point<float> pt(sd.cx, sd.cy);
         panel.mouseMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), pt, {}, 0.0f, 0.0f, 0.0f,
                                          0.0f, 0.0f, &panel, &panel, juce::Time(), pt, juce::Time(), 0, false));
-        twoLineTips += (sd.label2[0] != '\0' && panel.getTooltip() == juce::String(sd.label) + " " + sd.label2) ? 1 : 0;
+        const auto tip = panel.getTooltip();
+        twoLineTips += (sd.label2[0] != '\0' && tip == juce::String(sd.label) + " " + sd.label2) ? 1 : 0;
+        if (tip == "-" || tip == "+" || tip == "<" || tip == ">")
+            ++bareSymbolTips;
+        if (sd.label2[0] == '\0' &&
+            (std::strcmp(sd.label, "EDIT") == 0 || std::strcmp(sd.label, "SHAPE") == 0 ||
+             std::strcmp(sd.label, "AMOUNT") == 0) &&
+            tip != sd.label && tip.contains(sd.label)) {
+            ++sectionQualifiedSingleTips;
+        }
     }
     check(twoLineTips == 5, "ENV MODE, FILT 1 MODE, FILT 2 MODE and FILTER ROUTING tooltips show both caption lines");
+    check(bareSymbolTips == 0, "VC-c6: No -/+ or </> switch shows a raw symbol tooltip");
+    check(sectionQualifiedSingleTips == 9, "VC-c6: All 9 single-line EDIT/SHAPE/AMOUNT switches include their section name");
+
+    // VC-c5: SAVE .SYX tooltip distinguishes Single vs Multi mode
+    auto snap = proc.captureUiSnapshot(false);
+    snap.currentBank = 0;
+    panel.setInjectedSnapshot(snap);
+    juce::TextButton* saveSyxBtn = nullptr;
+    for (int i = 0; i < panel.getNumChildComponents(); ++i) {
+        if (auto* tb = dynamic_cast<juce::TextButton*>(panel.getChildComponent(i))) {
+            if (tb->getButtonText() == "SAVE .SYX")
+                saveSyxBtn = tb;
+        }
+    }
+    check(saveSyxBtn != nullptr && saveSyxBtn->getTooltip().contains("Single"),
+          "VC-c5: SAVE .SYX tooltip advertises Single export in Single mode");
+    snap.currentBank = 8;
+    panel.setInjectedSnapshot(snap);
+    check(saveSyxBtn != nullptr && saveSyxBtn->getTooltip().contains("Multi"),
+          "VC-c5: SAVE .SYX tooltip advertises Multi export in Multi mode");
+    panel.clearInjectedSnapshot();
+
+    // VC-c8 & VC-c9: Unison model/knob [CC n], meter, pitch wheel, and mod wheel tooltips
+    proc.midiCc().assignCc("openam_unison_detune", 91);
+    const auto uniDetPt = virusclassic::ui::Rects::unisonKnobCenter(1);
+    panel.mouseMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), uniDetPt, {}, 0.0f, 0.0f, 0.0f,
+                                     0.0f, 0.0f, &panel, &panel, juce::Time(), uniDetPt, juce::Time(), 0, false));
+    check(panel.getTooltip().contains("[CC 91]"), "VC-c8: Unison knob tooltip displays assigned [CC n]");
+    proc.midiCc().assignCc("openam_unison_detune", -1);
+
+    const auto uniModPt = virusclassic::ui::Rects::unisonModelBtn().getCentre();
+    panel.mouseMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), uniModPt, {}, 0.0f, 0.0f, 0.0f,
+                                     0.0f, 0.0f, &panel, &panel, juce::Time(), uniModPt, juce::Time(), 0, false));
+    check(panel.getTooltip().contains("Classic Digital Stack") &&
+              panel.getTooltip().contains("Lock / CC / Value"),
+          "VC-c8: Unison model tooltip lists models and Lock/CC/Value menu hint");
+
+    const juce::Point<float> meterPt(1780.0f, 16.0f);
+    panel.mouseMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), meterPt, {}, 0.0f, 0.0f, 0.0f,
+                                     0.0f, 0.0f, &panel, &panel, juce::Time(), meterPt, juce::Time(), 0, false));
+    check(panel.getTooltip().containsIgnoreCase("Meter"), "VC-c9: Output meter shows hover tooltip");
+
+    const auto pitchPt = virusclassic::ui::Rects::pitchWheel().getCentre();
+    panel.mouseMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), pitchPt, {}, 0.0f, 0.0f, 0.0f,
+                                     0.0f, 0.0f, &panel, &panel, juce::Time(), pitchPt, juce::Time(), 0, false));
+    check(panel.getTooltip().containsIgnoreCase("Pitch"), "VC-c9: Pitch wheel shows hover tooltip");
+
+    const auto modPt = virusclassic::ui::Rects::modWheel().getCentre();
+    panel.mouseMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), modPt, {}, 0.0f, 0.0f, 0.0f,
+                                     0.0f, 0.0f, &panel, &panel, juce::Time(), modPt, juce::Time(), 0, false));
+    check(panel.getTooltip().containsIgnoreCase("Modulation"), "VC-c9: Mod wheel shows hover tooltip");
+
+    // VC-c10: osc3_detune display name is "Osc 3 Detune" (ID preserved)
+    auto* osc3Det = proc.apvts().getParameter("osc3_detune");
+    check(osc3Det != nullptr && osc3Det->getName(64) == "Osc 3 Detune",
+          "VC-c10: osc3_detune display name matches hardware manual 'Osc 3 Detune'");
+
+    // VA-c11 & ATC1-c11: Bipolar 0..127 Value submenu includes center 64 ("0") and formatted getValueForText
+    std::vector<float> semiVals;
+    auto semiMenu = panel.buildParamContextMenu("osc2_semi", semiVals);
+    (void)semiMenu;
+    auto* osc2Semi = proc.apvts().getParameter("osc2_semi");
+    bool hasCenter64 = false;
+    for (float nv : semiVals) {
+        if (osc2Semi != nullptr && juce::roundToInt(osc2Semi->convertFrom0to1(nv)) == 64)
+            hasCenter64 = true;
+    }
+    check(hasCenter64, "VA-c11: Bipolar 0..127 Value submenu includes exact center 64 (0)");
+    check(osc2Semi != nullptr &&
+              juce::roundToInt(osc2Semi->convertFrom0to1(osc2Semi->getValueForText("0"))) == 64 &&
+              juce::roundToInt(osc2Semi->convertFrom0to1(osc2Semi->getValueForText("12"))) == 76,
+          "ATC1-c11: Bipolar parameter parses formatted '0' -> 64 and '12' -> 76");
+
+    // F1+F2 linked filter Value menu updates both primary and secondary filter parameters
+    std::vector<float> resVals;
+    (void)panel.buildParamContextMenu("resonance1", resVals);
+    check(resVals.size() >= 5, "Resonance Value submenu populated");
+    if (resVals.size() >= 5) {
+        check(panel.applyParamContextMenuResult("resonance1", "resonance2", 20003, resVals),
+              "applyParamContextMenuResult applies Value item in F1+F2 linked mode");
+        const auto* r1 = proc.apvts().getParameter("resonance1");
+        const auto* r2 = proc.apvts().getParameter("resonance2");
+        check(r1 != nullptr && r2 != nullptr && std::abs(r1->getValue() - r2->getValue()) < 1e-4f,
+              "F1+F2 linked Value menu sets both Filter 1 and Filter 2 identically");
+    }
+
+    // TX81Z-c13: Right-click / Alt-click on top-bar button never triggers onClick
+    if (saveSyxBtn != nullptr) {
+        bool rightFired = false;
+        auto origClick = saveSyxBtn->onClick;
+        saveSyxBtn->onClick = [&]() { rightFired = true; };
+        const juce::Point<float> bc(10.0f, 10.0f);
+        const auto rMods = juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier);
+        auto* btnComp = static_cast<juce::Component*>(saveSyxBtn);
+        btnComp->mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), bc, rMods,
+                                            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, saveSyxBtn, saveSyxBtn,
+                                            juce::Time(), bc, juce::Time(), 1, false));
+        btnComp->mouseDrag(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), bc.translated(1.0f, 1.0f), rMods,
+                                            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, saveSyxBtn, saveSyxBtn,
+                                            juce::Time(), bc, juce::Time(), 1, true));
+        btnComp->mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), bc.translated(1.0f, 1.0f), rMods,
+                                          0.0f, 0.0f, 0.0f, 0.0f, 0.0f, saveSyxBtn, saveSyxBtn,
+                                          juce::Time(), bc, juce::Time(), 1, true));
+        saveSyxBtn->onClick = std::move(origClick);
+        check(!rightFired, "TX81Z-c13: Right-click + 1px drag on top-bar button does not fire onClick");
+    }
+
+    // Wave 2: Double-click & Value menu reset clear active MIDI CC override even when host param equals default
+    if (auto* uDet = proc.apvts().getParameter("openam_unison_detune")) {
+        uDet->setValueNotifyingHost(uDet->getDefaultValue());
+        const float defRaw = uDet->convertFrom0to1(uDet->getDefaultValue());
+        proc.midiCc().assignCc("openam_unison_detune", 92);
+        proc.midiCc().applyCc(92, 127);
+        check(std::abs(proc.midiCc().valueFor("openam_unison_detune") - defRaw) > 5.0f,
+              "CC override moves effective value away from default while host stays at default");
+        const auto detPt = virusclassic::ui::Rects::unisonKnobCenter(1);
+        const auto lMods = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
+        panel.mouseDoubleClick(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), detPt, lMods,
+                                                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &panel, &panel,
+                                                juce::Time(), detPt, juce::Time(), 2, false));
+        check(std::abs(proc.midiCc().valueFor("openam_unison_detune") - defRaw) < 0.05f,
+              "Double-click reset clears MIDI CC override even when host param equals default");
+        proc.midiCc().applyCc(92, 127);
+        proc.midiCc().resetParamToDefault("openam_unison_detune");
+        check(std::abs(proc.midiCc().valueFor("openam_unison_detune") - defRaw) < 0.05f,
+              "resetParamToDefault clears MIDI CC override even when host param equals default");
+        proc.midiCc().assignCc("openam_unison_detune", -1);
+    }
+
+    // Wave 2: Off-keybed glissando drag releases stuck mouse note & JUCE 8 secondary mouseUp guard
+    const auto kb = virusclassic::ui::Rects::keybed();
+    const juce::Point<float> keyPt(kb.getX() + 25.0f, kb.getBottom() - 20.0f);
+    const auto leftMods = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
+    const auto rightOnlyMods = juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier);
+    panel.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), keyPt, leftMods,
+                                     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &panel, &panel,
+                                     juce::Time(), keyPt, juce::Time(), 1, false));
+    pumpBlock(proc, nullptr);
+    check(proc.heldNotesLo.load() != 0ULL || proc.heldNotesHi.load() != 0ULL,
+          "Keybed mouseDown triggers note-on");
+    // Secondary right-button mouseUp while left is not reported must not kill active note, Wait:
+    // right-only mouseUp (rightButtonModifier && !leftButtonModifier) returns early!
+    panel.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), keyPt, rightOnlyMods,
+                                   0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &panel, &panel,
+                                   juce::Time(), keyPt, juce::Time(), 1, false));
+    pumpBlock(proc, nullptr);
+    check(proc.heldNotesLo.load() != 0ULL || proc.heldNotesHi.load() != 0ULL,
+          "Secondary right-button mouseUp does not prematurely kill active keybed note");
+    const juce::Point<float> offKbPt(kb.getX() + 25.0f, kb.getY() - 30.0f);
+    panel.mouseDrag(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), offKbPt, leftMods,
+                                     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &panel, &panel,
+                                     juce::Time(), keyPt, juce::Time(), 1, true));
+    pumpBlock(proc, nullptr);
+    check(proc.heldNotesLo.load() == 0ULL && proc.heldNotesHi.load() == 0ULL,
+          "Off-keybed glissando drag immediately releases held mouse note");
+    panel.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), offKbPt, leftMods,
+                                   0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &panel, &panel,
+                                   juce::Time(), keyPt, juce::Time(), 1, true));
+
+    // Wave 2: Pitch bend centers on browser close / Esc
+    panel.beginPitchDragForTest();
+    panel.updatePitchDragForTest(0.65f);
+    ed->setBrowserOverlayVisible(true);
+    ed->setBrowserOverlayVisible(false);
+    check(std::abs(proc.pitchBendNow.load()) < 1e-4f,
+          "Closing Patch Browser snaps pitch bend back to center");
 }
 
 void testParamLockingSysexAndStateRoundTrip() {
@@ -376,6 +553,13 @@ void testMultiPartMixerAddressesParts() {
     mp.prepareToPlay(48000.0, 512);
     mp.selectBankAndProgram(8, 0, false);
     mp.forceRenderBoardMs(800);
+    mp.forceSyncTelemetryNow();
+    mp.syncLiveEditBufferToApvts(mp.captureUiSnapshot(false));
+    const int syncedP1Vol = juce::roundToInt(mp.apvts().getRawParameterValue("part01_vol")->load());
+    const int syncedP11Pan = juce::roundToInt(mp.apvts().getRawParameterValue("part11_pan")->load());
+    check(syncedP1Vol == static_cast<int>(mp.readSysRamByteForTest(0x0207u) & 0x7Fu) &&
+              syncedP11Pan == static_cast<int>(mp.readSysRamByteForTest(0x0C0Au) & 0x7Fu),
+          "Multi Mix APVTS strips sync live Multi part volumes and pans from board sysRam");
     setParamInt(mp, "part11_vol", 13);
     setParamInt(mp, "part11_pan", 7);
     juce::AudioBuffer<float> buf(2, 512);

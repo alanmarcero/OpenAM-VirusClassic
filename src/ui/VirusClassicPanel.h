@@ -3,6 +3,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "suite/SuiteToolbar.h"
 #include "ui/VirusClassicLook.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -53,7 +54,10 @@ public:
         return e.mods.isPopupMenu() || e.mods.isAltDown();
     }
     juce::PopupMenu buildParamContextMenu(const juce::String& paramId, std::vector<float>& outValues);
-    void showParamContextMenu(const juce::String& paramId, juce::Point<int> screenPos);
+    bool applyParamContextMenuResult(const juce::String& paramId, const juce::String& secondaryId,
+                                     int sel, const std::vector<float>& values);
+    void showParamContextMenu(const juce::String& paramId, juce::Point<int> screenPos,
+                              const juce::String& secondaryId = {});
 
     // Performance input sync & teardown release
     bool syncQwertyKeys(const std::function<bool(int)>& isKeyDown, juce::ModifierKeys mods);
@@ -152,25 +156,25 @@ private:
     juce::ComboBox bankBox_;
     std::unique_ptr<StepButton> prevBtn_;
     std::unique_ptr<StepButton> nextBtn_;
-    juce::TextButton patchBtn_;
-    juce::TextButton romBtn_{ "LOAD ROM" };
-    juce::TextButton importBtn_{ "IMP .SYX" };
-    juce::TextButton exportBtn_{ "SAVE .SYX" };
-    juce::TextButton abABtn_{ "A" };
-    juce::TextButton abBBtn_{ "B" };
-    juce::TextButton abCopyBtn_{ "A>B" };
-    juce::TextButton undoBtn_{ "UNDO" };
-    juce::TextButton redoBtn_{ "REDO" };
-    juce::TextButton deepBtn_{ "DEEP EDIT" };
-    juce::TextButton siliconBtn_{ "SILICON" };
-    juce::TextButton settingsBtn_{ "SETTINGS" };
-    juce::TextButton panicBtn_{ "PANIC" };
+    suite::NoMenuClick<juce::TextButton> patchBtn_;
+    suite::NoMenuClick<juce::TextButton> romBtn_{ "LOAD ROM" };
+    suite::NoMenuClick<juce::TextButton> importBtn_{ "IMP .SYX" };
+    suite::NoMenuClick<juce::TextButton> exportBtn_{ "SAVE .SYX" };
+    suite::NoMenuClick<juce::TextButton> abABtn_{ "A" };
+    suite::NoMenuClick<juce::TextButton> abBBtn_{ "B" };
+    suite::NoMenuClick<juce::TextButton> abCopyBtn_{ "A>B" };
+    suite::NoMenuClick<juce::TextButton> undoBtn_{ "UNDO" };
+    suite::NoMenuClick<juce::TextButton> redoBtn_{ "REDO" };
+    suite::NoMenuClick<juce::TextButton> deepBtn_{ "DEEP EDIT" };
+    suite::NoMenuClick<juce::TextButton> siliconBtn_{ "SILICON" };
+    suite::NoMenuClick<juce::TextButton> settingsBtn_{ "SETTINGS" };
+    suite::NoMenuClick<juce::TextButton> panicBtn_{ "PANIC" };
     juce::Rectangle<float> meterRect_{ 1756.0f, 7.0f, 74.0f, 20.0f };
 
     // Deep Edit drawer controls
-    std::array<juce::TextButton, 6> deepTabBtns_;
-    juce::TextButton randomBtn_{ "RANDOM" };
-    juce::TextButton initBtn_{ "INIT" };
+    std::array<suite::NoMenuClick<juce::TextButton>, 6> deepTabBtns_;
+    suite::NoMenuClick<juce::TextButton> randomBtn_{ "RANDOM" };
+    suite::NoMenuClick<juce::TextButton> initBtn_{ "INIT" };
     std::vector<DeepCard> deepCards_;
 
     // Interactive panel drag state
@@ -179,6 +183,7 @@ private:
     bool hoverUnisonOn_ = false;
     bool hoverUnisonModel_ = false;
     int hoverSwitch_ = -1;
+    int hoverRegion_ = 0;
     int dragKnob_ = -1;
     int dragUnisonKnob_ = -1;
     const char* activePrimaryId_ = nullptr;

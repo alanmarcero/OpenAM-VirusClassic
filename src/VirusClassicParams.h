@@ -235,7 +235,7 @@ inline const std::vector<ParamSpec>& paramSpecs() {
         VC_P("osc3_mode",       "Osc 3 Mode",       "Oscillators", PageB, 41, 0, 67,  0,  -1, false),
         VC_P("osc3_vol",        "Osc 3 Volume",     "Oscillators", PageB, 42, 0, 127, 64, -1, false),
         VC_P("osc3_semi",       "Osc 3 Semitone",   "Oscillators", PageB, 43, 0, 127, 64, -1, true),
-        VC_P("osc3_detune",     "Osc 3 Fine",       "Oscillators", PageB, 44, 0, 127, 0,  -1, false),
+        VC_P("osc3_detune",     "Osc 3 Detune",     "Oscillators", PageB, 44, 0, 127, 0,  -1, false),
 
         VC_P("osc_balance",     "Osc Balance",      "Mixer", PageA, 33, 0, 127, 64, hw::kPotOscBalance, true),
         VC_P("sub_osc_vol",     "Sub Oscillator",   "Mixer", PageA, 34, 0, 127, 0,  hw::kPotSubOsc, false),
@@ -525,13 +525,19 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout
         juce::AudioParameterIntAttributes attrs;
         attrs = attrs.withStringFromValueFunction(
             [specPtr](int val, int) { return formatParamValue(*specPtr, val); });
-        // Typed text that matches a shown value gets that value. Other text parses as a raw number.
+        // Typed text that matches a shown value gets that value. Unsigned bipolar integers also match "+N".
         attrs = attrs.withValueFromStringFunction([specPtr](const juce::String& text) {
             const auto typed = text.trim();
             for (int v = specPtr->minVal; v <= specPtr->maxVal; ++v)
                 if (formatParamValue(*specPtr, v).equalsIgnoreCase(typed))
                     return v;
-            return typed.getIntValue();
+            if (specPtr->bipolar && typed.isNotEmpty() && !typed.startsWithChar('+') && !typed.startsWithChar('-')) {
+                const juce::String plusTyped = "+" + typed;
+                for (int v = specPtr->minVal; v <= specPtr->maxVal; ++v)
+                    if (formatParamValue(*specPtr, v).equalsIgnoreCase(plusTyped))
+                        return v;
+            }
+            return std::clamp(typed.getIntValue(), specPtr->minVal, specPtr->maxVal);
         });
         groups[gName]->addChild(std::make_unique<juce::AudioParameterInt>(
             juce::ParameterID{ s.id, 1 }, s.name, s.minVal, s.maxVal, s.defaultVal, attrs));
@@ -552,11 +558,17 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout
     unisonGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "openam_unison_detune", 1 }, "Unison Detune",
         juce::NormalisableRange<float>(0.0f, 50.0f, 0.1f), 14.0f,
-        juce::AudioParameterFloatAttributes().withLabel("ct")));
+        juce::AudioParameterFloatAttributes().withLabel("ct")
+            .withValueFromStringFunction([](const juce::String& s) {
+                return std::clamp(s.trim().trimCharactersAtEnd(" ctCT").getFloatValue(), 0.0f, 50.0f);
+            })));
     unisonGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "openam_unison_spread", 1 }, "Unison Spread",
         juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 75.0f,
-        juce::AudioParameterFloatAttributes().withLabel("%")));
+        juce::AudioParameterFloatAttributes().withLabel("%")
+            .withValueFromStringFunction([](const juce::String& s) {
+                return std::clamp(s.trim().trimCharactersAtEnd(" %").getFloatValue(), 0.0f, 100.0f);
+            })));
     unisonGroup->addChild(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{ "openam_unison_body", 1 }, "Unison Body Anchor", true));
     unisonGroup->addChild(std::make_unique<juce::AudioParameterBool>(

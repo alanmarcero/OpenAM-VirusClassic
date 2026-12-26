@@ -232,7 +232,7 @@ private:
         y += 28;
 
         auto addToggle = [&](const juce::String &label, bool val, std::function<void(bool)> fn) {
-            auto *tb = new juce::ToggleButton(label);
+            auto *tb = new NoMenuClick<juce::ToggleButton>(label);
             tb->setToggleState(val, juce::dontSendNotification);
             tb->setBounds(12, y, 315, 22);
             tb->onClick = [tb, fn = std::move(fn)]() { fn(tb->getToggleState()); };
@@ -260,7 +260,7 @@ private:
 
             static constexpr int kBufs[6] = {32, 64, 128, 256, 512, 1024};
             for (int i = 0; i < 6; ++i) {
-                auto *b = new juce::TextButton(juce::String(kBufs[i]));
+                auto *b = new NoMenuClick<juce::TextButton>(juce::String(kBufs[i]));
                 b->setBounds(rightX + i * 48, 34, 44, 22);
                 b->onClick = [sz = kBufs[i], hdr]() {
                     const auto err = StandaloneAudioBridge::instance().setBufferSizeSafe(sz);
@@ -273,18 +273,18 @@ private:
                 page->addAndMakeVisible(b);
             }
 
-            auto *testBtn = new juce::TextButton("Test Sound");
+            auto *testBtn = new NoMenuClick<juce::TextButton>("Test Sound");
             testBtn->setBounds(rightX + 294, 34, 90, 22);
             testBtn->onClick = []() { StandaloneAudioBridge::instance().triggerTestOutput(); };
             page->addAndMakeVisible(testBtn);
 
-            auto *asioBtn = new juce::TextButton("ASIO Control Panel");
+            auto *asioBtn = new NoMenuClick<juce::TextButton>("ASIO Control Panel");
             asioBtn->setBounds(rightX, 62, 136, 22);
             asioBtn->setEnabled(bridge.hasAsioControlPanel());
             asioBtn->onClick = []() { StandaloneAudioBridge::instance().openAsioControlPanel(); };
             page->addAndMakeVisible(asioBtn);
 
-            auto *metroBtn = new juce::ToggleButton("Metronome");
+            auto *metroBtn = new NoMenuClick<juce::ToggleButton>("Metronome");
             metroBtn->setToggleState(bridge.isMetronomeEnabled(), juce::dontSendNotification);
             metroBtn->setBounds(rightX + 144, 62, 100, 22);
             metroBtn->onClick = [metroBtn]() {
@@ -292,7 +292,7 @@ private:
             };
             page->addAndMakeVisible(metroBtn);
 
-            auto *recBtn = new juce::TextButton(bridge.isRecordingWav() ? "Stop WAV Rec" : "Rec WAV");
+            auto *recBtn = new NoMenuClick<juce::TextButton>(bridge.isRecordingWav() ? "Stop WAV Rec" : "Rec WAV");
             recBtn->setBounds(rightX + 250, 62, 134, 22);
             recBtn->onClick = [recBtn, pname = pluginName_]() {
                 auto &br = StandaloneAudioBridge::instance();
@@ -339,7 +339,7 @@ private:
         auto *page = new OwnedPage();
         int y = 10;
 
-        auto *zl = new juce::ToggleButton("Zero-Latency Mode (forces 0-sample limiter)");
+        auto *zl = new NoMenuClick<juce::ToggleButton>("Zero-Latency Mode (forces 0-sample limiter)");
         zl->setToggleState(settings_.rt.zeroLatencyMode, juce::dontSendNotification);
         zl->setBounds(12, y, 440, 22);
         zl->onClick = [this, zl]() {
@@ -408,7 +408,7 @@ private:
         auto *masterVol = addSlider(12, y, "Master Volume (dB):", -60.0, 12.0, 0.1, settings_.rt.masterVolumeDb,
                                     [this](double v) { settings_.rt.masterVolumeDb = static_cast<float>(v); emitChange(); });
         masterVol->setDoubleClickReturnValue(true, 0.0);
-        auto *lockMaster = new juce::ToggleButton("Lock Master Vol & Limiter on Patch Change");
+        auto *lockMaster = new NoMenuClick<juce::ToggleButton>("Lock Master Vol & Limiter on Patch Change");
         lockMaster->setToggleState(settings_.rt.lockMasterSection, juce::dontSendNotification);
         lockMaster->setBounds(376, y, 344, 22);
         lockMaster->onClick = [this, lockMaster]() {
@@ -418,7 +418,7 @@ private:
         page->addAndMakeVisible(lockMaster);
         y += 30;
 
-        auto *turboMidi = new juce::ToggleButton("Turbo MIDI (vs 31.25 kbps UART)");
+        auto *turboMidi = new NoMenuClick<juce::ToggleButton>("Turbo MIDI (vs 31.25 kbps UART)");
         turboMidi->setToggleState(settings_.rt.turboMidi, juce::dontSendNotification);
         turboMidi->setBounds(12, y, 344, 22);
         turboMidi->onClick = [this, turboMidi]() {
@@ -483,7 +483,7 @@ private:
         auto addTuneBtn = [&](const juce::String &txt, const juce::String &ext, std::function<void(const juce::File &)> fn) {
             if (!fn)
                 return;
-            auto *b = new juce::TextButton(txt);
+            auto *b = new NoMenuClick<juce::TextButton>(txt);
             b->setBounds(rx, ry, 210, 24);
             b->onClick = [this, ext, fn = std::move(fn)]() {
                 fileChooser_ = std::make_unique<juce::FileChooser>("Select Tuning File",
@@ -505,7 +505,7 @@ private:
         addTuneBtn("Load AnaMark (.tun)...", "*.tun", cb_.onLoadTun);
 
         if (cb_.onResetTuning) {
-            auto *rstBtn = new juce::TextButton("Reset to 12-TET (A4=440)");
+            auto *rstBtn = new NoMenuClick<juce::TextButton>("Reset to 12-TET (A4=440)");
             rstBtn->setBounds(rx, ry, 210, 24);
             rstBtn->onClick = [this]() { if (cb_.onResetTuning) cb_.onResetTuning(); };
             page->addAndMakeVisible(rstBtn);
@@ -572,12 +572,12 @@ private:
         ccCurveSlider_->onValueChange = applyRangeEdits;
         page->addAndMakeVisible(ccCurveSlider_);
 
-        ccInvertBtn_ = new juce::ToggleButton("Invert");
+        ccInvertBtn_ = new NoMenuClick<juce::ToggleButton>("Invert");
         ccInvertBtn_->setBounds(182, 192, 68, 20);
         ccInvertBtn_->onClick = applyRangeEdits;
         page->addAndMakeVisible(ccInvertBtn_);
 
-        auto *remCcBtn = new juce::TextButton("Unmap");
+        auto *remCcBtn = new NoMenuClick<juce::TextButton>("Unmap");
         remCcBtn->setBounds(254, 192, 54, 20);
         remCcBtn->onClick = [this]() {
             if (midiCc_ == nullptr || ccTableList_ == nullptr) return;
@@ -589,7 +589,7 @@ private:
         };
         page->addAndMakeVisible(remCcBtn);
 
-        auto *unlockBtn = new juce::TextButton("Unlock");
+        auto *unlockBtn = new NoMenuClick<juce::TextButton>("Unlock");
         unlockBtn->setTooltip("Unlock all locked parameters");
         unlockBtn->setBounds(310, 192, 48, 20);
         unlockBtn->onClick = [this]() {
@@ -600,7 +600,7 @@ private:
         };
         page->addAndMakeVisible(unlockBtn);
 
-        auto *saveProf = new juce::TextButton("Save Profile...");
+        auto *saveProf = new NoMenuClick<juce::TextButton>("Save Profile...");
         saveProf->setBounds(12, 224, 108, 24);
         saveProf->setEnabled(static_cast<bool>(cb_.onSaveCcProfile));
         saveProf->onClick = [this]() {
@@ -618,7 +618,7 @@ private:
         };
         page->addAndMakeVisible(saveProf);
 
-        auto *loadProf = new juce::TextButton("Load Profile...");
+        auto *loadProf = new NoMenuClick<juce::TextButton>("Load Profile...");
         loadProf->setBounds(126, 224, 108, 24);
         loadProf->setEnabled(static_cast<bool>(cb_.onLoadCcProfile));
         loadProf->onClick = [this]() {
@@ -639,7 +639,7 @@ private:
         page->addAndMakeVisible(loadProf);
 
         if (cb_.onApplyBuiltinProfile) {
-            auto *virusProfBtn = new juce::TextButton("Virus Classic CC Preset");
+            auto *virusProfBtn = new NoMenuClick<juce::TextButton>("Virus Classic CC Preset");
             virusProfBtn->setBounds(12, 254, 165, 24);
             virusProfBtn->onClick = [this]() {
                 if (cb_.onApplyBuiltinProfile) cb_.onApplyBuiltinProfile("virus_classic");
@@ -647,7 +647,7 @@ private:
             };
             page->addAndMakeVisible(virusProfBtn);
 
-            auto *gmProfBtn = new juce::TextButton("GM CC Preset");
+            auto *gmProfBtn = new NoMenuClick<juce::TextButton>("GM CC Preset");
             gmProfBtn->setBounds(185, 254, 165, 24);
             gmProfBtn->onClick = [this]() {
                 if (cb_.onApplyBuiltinProfile) cb_.onApplyBuiltinProfile("gm_cc");
@@ -673,7 +673,7 @@ private:
         int y = 10;
 
         auto addToggle = [&](const juce::String &txt, bool val, std::function<void(bool)> fn) {
-            auto *tb = new juce::ToggleButton(txt);
+            auto *tb = new NoMenuClick<juce::ToggleButton>(txt);
             tb->setToggleState(val, juce::dontSendNotification);
             tb->setBounds(12, y, 360, 22);
             tb->onClick = [tb, fn = std::move(fn)]() { fn(tb->getToggleState()); };
@@ -718,7 +718,7 @@ private:
         int zx = 136;
         for (const auto &z : zooms) {
             const float sc = z.second;
-            auto *zb = new juce::TextButton(z.first);
+            auto *zb = new NoMenuClick<juce::TextButton>(z.first);
             zb->setBounds(zx, y, 48, 22);
             zb->onClick = [this, sc]() {
                 if (cb_.onZoomPresetSelected)
@@ -729,19 +729,19 @@ private:
         }
         y += 34;
 
-        auto *saveDefBtn = new juce::TextButton("Save as Default Preferences");
+        auto *saveDefBtn = new NoMenuClick<juce::TextButton>("Save as Default Preferences");
         saveDefBtn->setBounds(12, y, 200, 26);
         saveDefBtn->setEnabled(static_cast<bool>(cb_.onSaveDefaults));
         saveDefBtn->onClick = [this]() { if (cb_.onSaveDefaults) cb_.onSaveDefaults(); };
         page->addAndMakeVisible(saveDefBtn);
 
-        auto *openBanksBtn = new juce::TextButton("Open User Banks Folder");
+        auto *openBanksBtn = new NoMenuClick<juce::TextButton>("Open User Banks Folder");
         openBanksBtn->setBounds(222, y, 170, 26);
         openBanksBtn->setEnabled(static_cast<bool>(cb_.onOpenUserBanksFolder));
         openBanksBtn->onClick = [this]() { if (cb_.onOpenUserBanksFolder) cb_.onOpenUserBanksFolder(); };
         page->addAndMakeVisible(openBanksBtn);
 
-        auto *rescanBtn = new juce::TextButton("Rescan .syx Banks");
+        auto *rescanBtn = new NoMenuClick<juce::TextButton>("Rescan .syx Banks");
         rescanBtn->setBounds(400, y, 140, 26);
         rescanBtn->setEnabled(static_cast<bool>(cb_.onRescanUserBanks));
         rescanBtn->onClick = [this]() { if (cb_.onRescanUserBanks) cb_.onRescanUserBanks(); };
@@ -761,13 +761,13 @@ private:
         page->addAndMakeVisible(romSummaryLabel_);
         y += 26;
 
-        auto *loadRomBtn = new juce::TextButton("Load Custom ROM (.zip/.mid/.bin)...");
+        auto *loadRomBtn = new NoMenuClick<juce::TextButton>("Load Custom ROM (.zip/.mid/.bin)...");
         loadRomBtn->setBounds(12, y, 250, 26);
         loadRomBtn->setEnabled(static_cast<bool>(cb_.onLoadCustomRom));
         loadRomBtn->onClick = [this]() { if (cb_.onLoadCustomRom) cb_.onLoadCustomRom(); };
         page->addAndMakeVisible(loadRomBtn);
 
-        auto *restoreRomBtn = new juce::TextButton("Restore Bundled OS 4.90 ROM");
+        auto *restoreRomBtn = new NoMenuClick<juce::TextButton>("Restore Bundled OS 4.90 ROM");
         restoreRomBtn->setBounds(272, y, 210, 26);
         restoreRomBtn->setEnabled(static_cast<bool>(cb_.onRestoreBundledRom));
         restoreRomBtn->onClick = [this]() { if (cb_.onRestoreBundledRom) cb_.onRestoreBundledRom(); };
@@ -813,7 +813,7 @@ private:
     juce::String pluginName_;
     ToolbarTheme theme_;
 
-    juce::TextButton closeBtn_;
+    NoMenuClick<juce::TextButton> closeBtn_;
     juce::TabbedComponent tabs_{juce::TabbedButtonBar::TabsAtTop};
     std::unique_ptr<juce::FileChooser> fileChooser_;
 

@@ -45,6 +45,9 @@ public:
         bool hasLcdRaw = false;
         uint8_t editBuffer[256]{};
         bool hasEditBuffer = false;
+        uint8_t multiPartVol[16]{};
+        uint8_t multiPartPan[16]{};
+        bool hasMultiParts = false;
         uint64_t ledBits = 0;
         float lfo1LedPwm = 0.0f;
         float lfo2LedPwm = 0.0f;
@@ -403,6 +406,8 @@ private:
     int lastLcdProg_ = -1;
     std::array<uint8_t, 256> lastSyncedBoardEdit_{};
     bool hasLastSyncedBoardEdit_ = false;
+    std::array<uint8_t, 32> lastSyncedMultiParts_{};
+    std::atomic<bool> hasLastSyncedMultiParts_{ false };
     std::atomic<bool> pendingEditCommit_{ false };
 
     suite::MidiOutFramer<8192> midiOutFramer_;

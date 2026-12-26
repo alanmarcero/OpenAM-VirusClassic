@@ -179,6 +179,42 @@ void drawMeterBarHorizontal(juce::Graphics& g, juce::Rectangle<float> r, float f
     }
 }
 
+juce::String switchTooltipText(const SwitchDef& sd) {
+    if (sd.label2[0] != '\0')
+        return juce::String(sd.label) + " " + sd.label2;
+    switch (sd.hwSwitch) {
+        case hw::kSwTransposeDown: return "Transpose Down (-1 Octave)";
+        case hw::kSwTransposeUp:   return "Transpose Up (+1 Octave)";
+        case hw::kSwLfo1Shape:     return "LFO 1 SHAPE";
+        case hw::kSwLfo1Edit:      return "LFO 1 EDIT";
+        case hw::kSwLfo1Amount:    return "LFO 1 AMOUNT";
+        case hw::kSwLfo2Shape:     return "LFO 2 SHAPE";
+        case hw::kSwLfo2Edit:      return "LFO 2 EDIT";
+        case hw::kSwLfo2Amount:    return "LFO 2 AMOUNT";
+        case hw::kSwOscEdit:       return "OSCILLATORS EDIT";
+        case hw::kSwSync:          return "OSCILLATORS SYNC";
+        case hw::kSwStore:         return "STORE";
+        case hw::kSwEffects:       return "EFFECTS";
+        case hw::kSwCtrl:          return "CTRL";
+        case hw::kSwEdit:          return "SYSTEM / MULTI EDIT";
+        case hw::kSwMulti:         return "MULTI MODE";
+        case hw::kSwSingle:        return "SINGLE MODE";
+        case hw::kSwPartMinus:     return "PART Previous (-)";
+        case hw::kSwPartPlus:      return "PART Next (+)";
+        case hw::kSwParamPrev:     return "PARAMETER Previous (<)";
+        case hw::kSwParamNext:     return "PARAMETER Next (>)";
+        case hw::kSwValueDown:     return "VALUE Decrease (-)";
+        case hw::kSwValueUp:       return "VALUE Increase (+)";
+        case hw::kSwFilterEdit:    return "FILTERS EDIT";
+        case hw::kSwFilt1Select:   return "FILT 1 SELECT";
+        case hw::kSwFilt2Select:   return "FILT 2 SELECT";
+        default: break;
+    }
+    if (sd.label[0] != '\0')
+        return juce::String(sd.label);
+    return juce::String(sd.capText);
+}
+
 } // namespace
 
 // Hold-to-repeat + scroll-wheel patch stepper button
@@ -189,13 +225,34 @@ public:
     ~StepButton() override { stopTimer(); }
 
     void mouseDown(const juce::MouseEvent& e) override {
+        menuGesture_ = VirusClassicPanel::isMenuTrigger(e);
+        if (menuGesture_) {
+            stopTimer();
+            setState(juce::Button::buttonNormal);
+            return;
+        }
         juce::TextButton::mouseDown(e);
         if (onStep_)
             onStep_(delta_);
         startTimer(360);
     }
+    void mouseDrag(const juce::MouseEvent& e) override {
+        if (menuGesture_ || VirusClassicPanel::isMenuTrigger(e)) {
+            menuGesture_ = true;
+            stopTimer();
+            setState(juce::Button::buttonNormal);
+            return;
+        }
+        juce::TextButton::mouseDrag(e);
+    }
     void mouseUp(const juce::MouseEvent& e) override {
         stopTimer();
+        const bool suppress = menuGesture_ || VirusClassicPanel::isMenuTrigger(e);
+        menuGesture_ = false;
+        if (suppress) {
+            setState(juce::Button::buttonNormal);
+            return;
+        }
         juce::TextButton::mouseUp(e);
     }
     void mouseExit(const juce::MouseEvent& e) override {
@@ -221,6 +278,7 @@ private:
     int delta_ = 1;
     const bool& scrollEnabled_;
     std::function<void(int)> onStep_;
+    bool menuGesture_ = false;
 };
 
 // Deep Edit rotary slider enforcing the unified right-click / Alt-click 3-item menu
@@ -258,7 +316,11 @@ public:
         if (VirusClassicPanel::isMenuTrigger(e))
             return;
         const double before = getValue();
+        owner_.processor_.midiCc().clearOverride(paramId_);
         juce::Slider::mouseDoubleClick(e);
+        const double eff = static_cast<double>(owner_.processor_.midiCc().valueFor(paramId_));
+        if (std::abs(getValue() - eff) > 1e-4)
+            setValue(eff, juce::dontSendNotification);
         if (std::abs(getValue() - before) > 1e-4)
             owner_.processor_.pushUndoSnapshot(paramId_);
     }
@@ -449,12 +511,12 @@ void VirusClassicPanel::showRomMenu() {
     const auto area = romBtn_.getScreenBounds();
     menu.showMenuAsync(
         juce::PopupMenu::Options().withTargetScreenArea(area).withDeletionCheck(*this),
-        [this, safe = juce::Component::SafePointer<VirusClassicPanel>(this)](int res) {
+        [safe = juce::Component::SafePointer<VirusClassicPanel>(this)](int res) {
             if (safe == nullptr || res == 0)
                 return;
-            if (res == 1 && cb_.onLoadRomFile) cb_.onLoadRomFile();
-            if (res == 2 && cb_.onLoadRomPair) cb_.onLoadRomPair();
-            if (res == 3) processor_.restoreBundledRom();
+            if (res == 1 && safe->cb_.onLoadRomFile) safe->cb_.onLoadRomFile();
+            if (res == 2 && safe->cb_.onLoadRomPair) safe->cb_.onLoadRomPair();
+            if (res == 3) safe->processor_.restoreBundledRom();
         });
 }
 
@@ -718,23 +780,36 @@ juce::PopupMenu VirusClassicPanel::buildParamContextMenu(const juce::String& par
     return menu;
 }
 
-void VirusClassicPanel::showParamContextMenu(const juce::String& paramId, juce::Point<int> screenPos) {
+bool VirusClassicPanel::applyParamContextMenuResult(const juce::String& paramId,
+                                                    const juce::String& secondaryId,
+                                                    int sel, const std::vector<float>& values) {
+    if (sel == 0)
+        return false;
+    auto& cc = processor_.midiCc();
+    if (cc.applyLockMenuItem(paramId, sel, 1))
+        return true;
+    if (cc.applyMenuItem(paramId, sel, 10000))
+        return true;
+    if (!cc.applyValueMenuItem(paramId, sel, values, 20000))
+        return false;
+    if (secondaryId.isNotEmpty())
+        (void)cc.applyValueMenuItem(secondaryId, sel, values, 20000);
+    processor_.pushUndoSnapshot("menu");
+    return true;
+}
+
+void VirusClassicPanel::showParamContextMenu(const juce::String& paramId, juce::Point<int> screenPos,
+                                             const juce::String& secondaryId) {
     std::vector<float> values;
     auto menu = buildParamContextMenu(paramId, values);
     const juce::Rectangle<int> anchor(screenPos.x, screenPos.y, 1, 1);
     menu.showMenuAsync(
         juce::PopupMenu::Options().withTargetScreenArea(anchor).withDeletionCheck(*this),
-        [this, id = paramId, vals = std::move(values),
+        [id = paramId, secId = secondaryId, vals = std::move(values),
          safe = juce::Component::SafePointer<VirusClassicPanel>(this)](int sel) {
             if (safe == nullptr || sel == 0)
                 return;
-            auto& cc = processor_.midiCc();
-            if (cc.applyLockMenuItem(id, sel, 1))
-                return;
-            if (cc.applyMenuItem(id, sel, 10000))
-                return;
-            if (cc.applyValueMenuItem(id, sel, vals, 20000))
-                processor_.pushUndoSnapshot("menu");
+            (void)safe->applyParamContextMenuResult(id, secId, sel, vals);
         });
 }
 
@@ -768,8 +843,9 @@ void VirusClassicPanel::releaseAllPerformanceInputs() {
         processor_.setPanelSwitch(switchDefs()[static_cast<size_t>(pressedSwitch_)].hwSwitch, false);
     pressedSwitch_ = -1;
 
-    if (draggingPitch_) {
+    if (draggingPitch_ || std::abs(snap_.pitchBend) > 1e-5f) {
         draggingPitch_ = false;
+        snap_.pitchBend = 0.0f;
         processor_.sendUiPitchWheel(0.0f, 0);
     }
     draggingMod_ = false;
@@ -858,6 +934,9 @@ void VirusClassicPanel::updateTopBarReadouts() {
     const int bank = std::clamp(snap_.currentBank, 0, 8);
     if (bankBox_.getSelectedId() != bank + 1)
         bankBox_.setSelectedId(bank + 1, juce::dontSendNotification);
+    exportBtn_.setTooltip(bank == 8
+                              ? "Export current Multi patch as 267-byte .syx"
+                              : "Export current Single patch as 267-byte .syx");
     const juce::String lbl = processor_.getCurrentPatchLabel();
     if (patchBtn_.getButtonText() != lbl)
         patchBtn_.setButtonText(lbl);
@@ -1700,9 +1779,21 @@ void VirusClassicPanel::endActiveKnobDrag(bool pushUndo) {
 
 void VirusClassicPanel::syncDeepDrawerCcVisuals() {
     auto& cc = processor_.midiCc();
+    auto syncTip = [&](juce::SettableTooltipClient& client, const juce::String& pid) {
+        const auto* param = processor_.apvts().getParameter(pid);
+        if (param == nullptr)
+            return;
+        juce::String tip = param->getName(64) + ": " + param->getText(paramNormEffective(pid.toRawUTF8()), 32);
+        const int ccNum = cc.assignment(pid);
+        if (ccNum >= 0)
+            tip += " [CC " + juce::String(ccNum) + "]";
+        if (client.getTooltip() != tip)
+            client.setTooltip(tip);
+    };
     for (auto& card : deepCards_) {
         for (auto& w : card.widgets) {
             if (auto* sl = dynamic_cast<DeepParamSlider*>(w.get())) {
+                syncTip(*sl, sl->paramId());
                 if (sl->isMouseButtonDown())
                     continue;
                 const double eff = static_cast<double>(cc.valueFor(sl->paramId()));
@@ -1711,6 +1802,7 @@ void VirusClassicPanel::syncDeepDrawerCcVisuals() {
                 continue;
             }
             if (auto* cb = dynamic_cast<DeepParamCombo*>(w.get())) {
+                syncTip(*cb, cb->paramId());
                 const int effIdx = juce::roundToInt(cc.valueFor(cb->paramId()));
                 if (effIdx >= 0 && effIdx < cb->getNumItems() && cb->getSelectedItemIndex() != effIdx)
                     cb->setSelectedItemIndex(effIdx, juce::dontSendNotification);
@@ -1725,8 +1817,19 @@ void VirusClassicPanel::updateHover(juce::Point<float> pt) {
     const bool huOn = (hk < 0 && hu < 0) && Rects::unisonOnBtn().contains(pt);
     const bool huMod = (hk < 0 && hu < 0 && !huOn) && Rects::unisonModelBtn().contains(pt);
     const int hs = (hk < 0 && hu < 0 && !huOn && !huMod) ? hitTestSwitch(pt) : -1;
+    int hr = 0;
+    if (hk < 0 && hu < 0 && !huOn && !huMod && hs < 0) {
+        if (meterRect_.contains(pt))
+            hr = 1;
+        if (hr == 0 && Rects::pitchWheel().expanded(6.0f).contains(pt))
+            hr = 2;
+        if (hr == 0 && Rects::modWheel().expanded(6.0f).contains(pt))
+            hr = 3;
+        if (hr == 0 && Rects::lcdBezel().contains(pt))
+            hr = 4;
+    }
     if (hk == hoverKnob_ && hu == hoverUnisonKnob_ && huOn == hoverUnisonOn_ &&
-        huMod == hoverUnisonModel_ && hs == hoverSwitch_)
+        huMod == hoverUnisonModel_ && hs == hoverSwitch_ && hr == hoverRegion_)
         return;
     const int prevKnob = hoverKnob_;
     const int prevSwitch = hoverSwitch_;
@@ -1736,38 +1839,96 @@ void VirusClassicPanel::updateHover(juce::Point<float> pt) {
     hoverUnisonOn_ = huOn;
     hoverUnisonModel_ = huMod;
     hoverSwitch_ = hs;
-    if (hk >= 0) {
-        const char* primaryId = nullptr;
-        const char* secondaryId = nullptr;
-        resolveKnobTargets(hk, primaryId, secondaryId);
-        const auto& kd = knobDefs()[static_cast<size_t>(hk)];
-        juce::String tip(kd.label);
-        if (const auto* param = processor_.apvts().getParameter(primaryId)) {
-            tip = param->getName(64);
-            if (secondaryId != nullptr)
-                tip += " (F1+F2)";
-            tip += ": " + param->getText(paramNormEffective(primaryId), 32);
+    hoverRegion_ = hr;
+
+    auto applyHoverTooltip = [&]() {
+        if (hk >= 0) {
+            const char* primaryId = nullptr;
+            const char* secondaryId = nullptr;
+            resolveKnobTargets(hk, primaryId, secondaryId);
+            const auto& kd = knobDefs()[static_cast<size_t>(hk)];
+            juce::String tip(kd.label);
+            if (const auto* param = processor_.apvts().getParameter(primaryId)) {
+                tip = param->getName(64);
+                if (secondaryId != nullptr)
+                    tip += " (F1+F2)";
+                tip += ": " + param->getText(paramNormEffective(primaryId), 32);
+            }
+            const int cc = processor_.midiCc().assignment(primaryId);
+            if (cc >= 0)
+                tip += " [CC " + juce::String(cc) + "]";
+            setTooltip(tip);
+            return;
         }
-        const int cc = processor_.midiCc().assignment(primaryId);
-        if (cc >= 0)
-            tip += " [CC " + juce::String(cc) + "]";
-        setTooltip(tip);
-    } else if (hu >= 0) {
-        const char* pid = unisonKnobParamId(hu);
-        juce::String tip;
-        if (const auto* param = processor_.apvts().getParameter(pid))
-            tip = param->getName(64) + ": " + param->getText(paramNormEffective(pid), 32);
-        setTooltip(tip);
-    } else if (huOn) {
-        setTooltip("Analog Unison Ensemble On/Off (right-click for Lock / CC Learn)");
-    } else if (huMod) {
-        setTooltip("Click to cycle Unison Model; right-click for Body Anchor & Vintage Trim options");
-    } else if (hs >= 0) {
-        const auto& sd = switchDefs()[static_cast<size_t>(hs)];
-        setTooltip(sd.label[0] != '\0' ? (juce::String(sd.label) + " " + sd.label2).trimEnd() : juce::String(sd.capText));
-    } else {
+        if (hu >= 0) {
+            const char* pid = unisonKnobParamId(hu);
+            juce::String tip;
+            if (const auto* param = processor_.apvts().getParameter(pid))
+                tip = param->getName(64) + ": " + param->getText(paramNormEffective(pid), 32);
+            const int cc = processor_.midiCc().assignment(pid);
+            if (cc >= 0)
+                tip += " [CC " + juce::String(cc) + "]";
+            setTooltip(tip);
+            return;
+        }
+        if (huOn) {
+            const bool uniOn = processor_.midiCc().valueFor("openam_unison_on") > 0.5f;
+            juce::String tip = juce::String("Analog Unison Ensemble: ") + (uniOn ? "On" : "Off");
+            const int cc = processor_.midiCc().assignment("openam_unison_on");
+            if (cc >= 0)
+                tip += " [CC " + juce::String(cc) + "]";
+            tip += " (right-click for Lock / CC / Value menu)";
+            setTooltip(tip);
+            return;
+        }
+        if (huMod) {
+            static constexpr const char* kFullModels[3] = {
+                "Classic Digital Stack",
+                "Analog Ensemble (60% Calibrated)",
+                "Analog Ensemble (100% Full Drift)"
+            };
+            const int mIdx = std::clamp(juce::roundToInt(processor_.midiCc().valueFor("openam_unison_model")), 0, 2);
+            juce::String tip = juce::String("Unison Model: ") + kFullModels[mIdx]
+                + " (models: Classic Digital Stack / Analog Ensemble 60% / Analog Ensemble 100%; "
+                  "right-click for Body Anchor, Vintage Trim & Lock / CC / Value menu)";
+            const int cc = processor_.midiCc().assignment("openam_unison_model");
+            if (cc >= 0)
+                tip += " [CC " + juce::String(cc) + "]";
+            setTooltip(tip);
+            return;
+        }
+        if (hs >= 0) {
+            setTooltip(switchTooltipText(switchDefs()[static_cast<size_t>(hs)]));
+            return;
+        }
+        if (hr == 1) {
+            setTooltip(snap_.clipped
+                           ? "Main Stereo Output Meter (CLIPPED — click to reset clip indicator)"
+                           : "Main Stereo Output Meter (click to reset clip indicator)");
+            return;
+        }
+        if (hr == 2) {
+            const int pct = juce::roundToInt(snap_.pitchBend * 100.0f);
+            setTooltip("Pitch Bend Wheel: " + juce::String(pct >= 0 ? "+" : "") + juce::String(pct)
+                       + "% (spring-return; double-click to center)");
+            return;
+        }
+        if (hr == 3) {
+            const int ccVal = std::clamp(juce::roundToInt(snap_.modWheel * 127.0f), 0, 127);
+            setTooltip("Modulation Wheel [CC 1]: " + juce::String(ccVal)
+                       + " (drag or scroll; double-click to reset)");
+            return;
+        }
+        if (hr == 4) {
+            setTooltip("2x16 Backlit LCD Display: "
+                       + juce::String::fromUTF8(snap_.lcdLine0, 16).trim()
+                       + " | " + juce::String::fromUTF8(snap_.lcdLine1, 16).trim());
+            return;
+        }
         setTooltip({});
-    }
+    };
+    applyHoverTooltip();
+
     repaintKnob(prevKnob);
     repaintKnob(hoverKnob_);
     repaintSwitch(prevSwitch);
@@ -1779,6 +1940,8 @@ void VirusClassicPanel::updateHover(juce::Point<float> pt) {
 void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
     const auto pt = e.position;
     if (meterRect_.contains(pt)) {
+        if (isMenuTrigger(e))
+            return;
         processor_.clearClip();
         repaintRect(meterRect_.expanded(2.0f));
         if (drawerMode_ == DrawerMode::Silicon)
@@ -1792,7 +1955,8 @@ void VirusClassicPanel::mouseDown(const juce::MouseEvent& e) {
         const char* secondaryId = nullptr;
         resolveKnobTargets(ki, primaryId, secondaryId);
         if (isMenuTrigger(e)) {
-            showParamContextMenu(primaryId, e.getScreenPosition());
+            showParamContextMenu(primaryId, e.getScreenPosition(),
+                                 secondaryId != nullptr ? juce::String(secondaryId) : juce::String{});
             return;
         }
         endActiveKnobDrag(false);
@@ -1955,7 +2119,9 @@ void VirusClassicPanel::mouseDrag(const juce::MouseEvent& e) {
     }
 }
 
-void VirusClassicPanel::mouseUp(const juce::MouseEvent&) {
+void VirusClassicPanel::mouseUp(const juce::MouseEvent& e) {
+    if (e.mods.isRightButtonDown() && !e.mods.isLeftButtonDown())
+        return;
     if (dragKnob_ >= 0 || dragUnisonKnob_ >= 0)
         endActiveKnobDrag(true);
     if (pressedSwitch_ >= 0) {
@@ -1992,6 +2158,9 @@ void VirusClassicPanel::mouseDoubleClick(const juce::MouseEvent& e) {
         const char* secondaryId = nullptr;
         resolveKnobTargets(ki, primaryId, secondaryId);
         if (auto* p = processor_.apvts().getParameter(primaryId)) {
+            processor_.midiCc().clearOverride(primaryId);
+            if (secondaryId != nullptr)
+                processor_.midiCc().clearOverride(secondaryId);
             p->beginChangeGesture();
             if (secondaryId != nullptr) {
                 if (auto* p2 = processor_.apvts().getParameter(secondaryId))
@@ -2012,6 +2181,7 @@ void VirusClassicPanel::mouseDoubleClick(const juce::MouseEvent& e) {
         endActiveKnobDrag(false);
         const char* pid = unisonKnobParamId(ui);
         if (auto* p = processor_.apvts().getParameter(pid)) {
+            processor_.midiCc().clearOverride(pid);
             p->beginChangeGesture();
             p->setValueNotifyingHost(p->getDefaultValue());
             p->endChangeGesture();
@@ -2038,7 +2208,8 @@ void VirusClassicPanel::mouseMove(const juce::MouseEvent& e) {
 }
 
 void VirusClassicPanel::mouseExit(const juce::MouseEvent&) {
-    if (hoverKnob_ >= 0 || hoverSwitch_ >= 0 || hoverUnisonKnob_ >= 0 || hoverUnisonOn_ || hoverUnisonModel_) {
+    if (hoverKnob_ >= 0 || hoverSwitch_ >= 0 || hoverUnisonKnob_ >= 0 ||
+        hoverUnisonOn_ || hoverUnisonModel_ || hoverRegion_ != 0) {
         const int prevKnob = hoverKnob_;
         const int prevSwitch = hoverSwitch_;
         const bool hadUni = (hoverUnisonKnob_ >= 0 || hoverUnisonOn_ || hoverUnisonModel_);
@@ -2047,6 +2218,7 @@ void VirusClassicPanel::mouseExit(const juce::MouseEvent&) {
         hoverUnisonOn_ = false;
         hoverUnisonModel_ = false;
         hoverSwitch_ = -1;
+        hoverRegion_ = 0;
         setTooltip({});
         repaintKnob(prevKnob);
         repaintSwitch(prevSwitch);
