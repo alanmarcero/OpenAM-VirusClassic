@@ -721,18 +721,40 @@ int Sab80c535::step() {
         // MOVC / MOVX
         case 0x83: ACC = codeByte(static_cast<uint16_t>(PC + ACC)); updateParity(); cyc = 2; break;
         case 0x93: ACC = codeByte(static_cast<uint16_t>(getDPTR() + ACC)); updateParity(); cyc = 2; break;
-        case 0xE0: ACC = xRead_ ? xRead_(getDPTR()) : 0xFF; updateParity(); cyc = 2; break;
-        case 0xE2: case 0xE3: {
-            const uint16_t ea = static_cast<uint16_t>((uint16_t(P2) << 8) | getR(op & 1));
-            ACC = xRead_ ? xRead_(ea) : 0xFF;
+        case 0xE0: case 0xE2: case 0xE3: {
+            uint16_t ea = static_cast<uint16_t>((uint16_t(DPH) << 8) | DPL);
+            if (op != 0xE0u)
+                ea = static_cast<uint16_t>((uint16_t(P2) << 8) | uint16_t(iram[(PSW & 0x18u) | (op & 1u)]));
+            const bool isHdi = ((ea & 0xFFF8u) == 0x0400u) && ((P3 & 0x08u) == 0u);
+            uint8_t val = 0xFFu;
+            if (!isHdi && fastSysRam_ && ea < 0x8000u)
+                val = fastSysRam_[ea];
+            if (!isHdi && fastNvram_ && ea >= 0x8000u)
+                val = fastNvram_[((uint32_t(P5 >> 4) & 3u) << 15) | (ea & 0x7FFFu)];
+            if ((isHdi || (!fastSysRam_ && ea < 0x8000u) || (!fastNvram_ && ea >= 0x8000u)) && xRead_)
+                val = xRead_(ea);
+            ACC = val;
             updateParity();
             cyc = 2;
             break;
         }
-        case 0xF0: if (xWrite_) xWrite_(getDPTR(), ACC); cyc = 2; break;
-        case 0xF2: case 0xF3: {
-            const uint16_t ea = static_cast<uint16_t>((uint16_t(P2) << 8) | getR(op & 1));
-            if (xWrite_) xWrite_(ea, ACC);
+        case 0xF0: case 0xF2: case 0xF3: {
+            uint16_t ea = static_cast<uint16_t>((uint16_t(DPH) << 8) | DPL);
+            if (op != 0xF0u)
+                ea = static_cast<uint16_t>((uint16_t(P2) << 8) | uint16_t(iram[(PSW & 0x18u) | (op & 1u)]));
+            const bool isHdi = ((ea & 0xFFF8u) == 0x0400u) && ((P3 & 0x08u) == 0u);
+            if (!isHdi && fastSysRam_ && ea < 0x8000u) {
+                fastSysRam_[ea] = ACC;
+                cyc = 2;
+                break;
+            }
+            if (!isHdi && fastNvram_ && ea >= 0x8000u) {
+                fastNvram_[((uint32_t(P5 >> 4) & 3u) << 15) | (ea & 0x7FFFu)] = ACC;
+                cyc = 2;
+                break;
+            }
+            if (xWrite_)
+                xWrite_(ea, ACC);
             cyc = 2;
             break;
         }

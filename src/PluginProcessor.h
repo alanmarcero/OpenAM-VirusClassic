@@ -317,6 +317,15 @@ private:
     size_t reassertCursor_ = 0;
 
     // Lock-free seqlock synchronization between message-thread APVTS updates and audio-thread sync.
+    struct ParamDirtyListener final : juce::AudioProcessorParameter::Listener {
+        std::atomic<uint64_t>* seq = nullptr;
+        void parameterValueChanged(int, float) override {
+            if (seq != nullptr)
+                seq->fetch_add(1u, std::memory_order_relaxed);
+        }
+        void parameterGestureChanged(int, bool) override {}
+    };
+
     std::recursive_mutex paramSyncMutex_;
     int paramSyncDepth_ = 0;
     uint8_t paramSyncPendingMode_ = kSyncModeAdopt;
@@ -324,6 +333,10 @@ private:
     std::atomic<uint8_t> paramSyncMode_{ kSyncModeAdopt };
     std::atomic<uint32_t> lastConsumedSyncSeq_{ 0 };
     uint32_t lastObservedSyncSeq_ = 0;
+    std::atomic<uint64_t> paramDirtySeq_{ 1 };
+    uint64_t lastObservedDirtySeq_ = 0;
+    uint32_t lastObservedCcRev_ = 0;
+    ParamDirtyListener paramDirtyListener_{};
     std::unique_ptr<std::atomic<int>[]> syncSnapshotVals_;
 
     juce::File userBanksRoot_;
@@ -346,10 +359,6 @@ private:
     double sampleRate_ = 48000.0;
     std::atomic<double> atomicSampleRate_{ 48000.0 };
     std::array<float, kChunkSize> monoScratchR_{};
-    std::array<float, kChunkSize> out2ScratchL_{};
-    std::array<float, kChunkSize> out2ScratchR_{};
-    std::array<float, kChunkSize> out3ScratchL_{};
-    std::array<float, kChunkSize> out3ScratchR_{};
     std::array<float, kChunkSize> extScratchL_{};
     std::array<float, kChunkSize> extScratchR_{};
     // 5 Hz AC-coupling DC blocker modeling analog DAC output jacks (6 output channels).

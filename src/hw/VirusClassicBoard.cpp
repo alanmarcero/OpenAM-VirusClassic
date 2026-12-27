@@ -140,6 +140,16 @@ void VirusClassicBoard::wireCallbacks() {
         if (midiOutFn_)
             midiOutFn_(byte);
     });
+    const uint8_t* flashPtr = nullptr;
+    if (rom.valid && rom.flash.size() == VirusClassicRomImage::kFlashSize)
+        flashPtr = rom.flash.data();
+    uint8_t* sysPtr = nullptr;
+    if (sysRam.size() >= kSysRamSize)
+        sysPtr = sysRam.data();
+    uint8_t* nvPtr = nullptr;
+    if (nvram.size() >= kNvramSize)
+        nvPtr = nvram.data();
+    mcu.setFastMemory(flashPtr, sysPtr, nvPtr);
 }
 
 void VirusClassicBoard::handleLcdPortWrite(uint8_t val) {
@@ -279,7 +289,19 @@ void VirusClassicBoard::reset(bool preserveNvram) {
     std::memset(reconState_, 0, sizeof(reconState_));
     std::memset(inAaState_, 0, sizeof(inAaState_));
     std::memset(extInPrev_, 0, sizeof(extInPrev_));
+    out2Active_ = false;
+    out3Active_ = false;
     booted_ = false;
+    const uint8_t* flashPtr = nullptr;
+    if (rom.valid && rom.flash.size() == VirusClassicRomImage::kFlashSize)
+        flashPtr = rom.flash.data();
+    uint8_t* sysPtr = nullptr;
+    if (sysRam.size() >= kSysRamSize)
+        sysPtr = sysRam.data();
+    uint8_t* nvPtr = nullptr;
+    if (nvram.size() >= kNvramSize)
+        nvPtr = nvram.data();
+    mcu.setFastMemory(flashPtr, sysPtr, nvPtr);
 }
 
 void VirusClassicBoard::designButterworthLpf(double fc, double sampleRate, BiquadCoeff* out, int stages) noexcept {
@@ -322,6 +344,8 @@ void VirusClassicBoard::setHostSampleRate(double sampleRate) {
     std::memset(reconState_, 0, sizeof(reconState_));
     std::memset(inAaState_, 0, sizeof(inAaState_));
     std::memset(extInPrev_, 0, sizeof(extInPrev_));
+    out2Active_ = false;
+    out3Active_ = false;
     if (reconEnabled_) {
         const double fc = std::clamp(0.45 * hostSampleRate_, 1000.0, 0.48 * kNativeSampleRate);
         designButterworthLpf(fc, kNativeSampleRate, reconCoeff_, kReconStages);
@@ -476,6 +500,19 @@ void VirusClassicBoard::renderHostBlock(float* out1L, float* out1R,
         return;
     }
 
+    const bool wantOut2 = (out2L != nullptr || out2R != nullptr);
+    const bool wantOut3 = (out3L != nullptr || out3R != nullptr);
+    if (wantOut2 && !out2Active_) {
+        std::memset(hist_[2], 0, sizeof(hist_[2]) * 2u);
+        std::memset(reconState_[2], 0, sizeof(reconState_[2]) * 2u);
+    }
+    if (wantOut3 && !out3Active_) {
+        std::memset(hist_[4], 0, sizeof(hist_[4]) * 2u);
+        std::memset(reconState_[4], 0, sizeof(reconState_[4]) * 2u);
+    }
+    out2Active_ = wantOut2;
+    out3Active_ = wantOut3;
+
     if (unityRate_) {
         for (int i = 0; i < numSamples; ++i) {
             const int32_t inL = extInL ? floatToInt24(extInL[i]) : 0;
@@ -483,6 +520,10 @@ void VirusClassicBoard::renderHostBlock(float* out1L, float* out1R,
             float frame[6]{};
             stepOneNativeFrame(inL, inR, frame);
             for (int c = 0; c < 6; ++c) {
+                if (c >= 2 && c <= 3 && !wantOut2)
+                    continue;
+                if (c >= 4 && !wantOut3)
+                    continue;
                 const float v = flushDenormal(frame[c]);
                 hist_[c][0] = hist_[c][1];
                 hist_[c][1] = hist_[c][2];
@@ -505,27 +546,31 @@ void VirusClassicBoard::renderHostBlock(float* out1L, float* out1R,
     for (int i = 0; i < numSamples; ++i) {
         const float rawL = extInL ? sanitizeExtInput(extInL[i]) : 0.0f;
         const float rawR = extInR ? sanitizeExtInput(extInR[i]) : 0.0f;
-        const float filtL = (doInAa && extInL)
-            ? applyBiquadCascade(rawL, inAaCoeff_, inAaState_[0], kInAaStages)
-            : rawL;
-        const float filtR = (doInAa && extInR)
-            ? applyBiquadCascade(rawR, inAaCoeff_, inAaState_[1], kInAaStages)
-            : rawR;
+        float filtL = rawL;
+        if (doInAa && extInL)
+            filtL = applyBiquadCascade(rawL, inAaCoeff_, inAaState_[0], kInAaStages);
+        float filtR = rawR;
+        if (doInAa && extInR)
+            filtR = applyBiquadCascade(rawR, inAaCoeff_, inAaState_[1], kInAaStages);
 
         resamplePhase_ += resampleStep_;
         while (resamplePhase_ >= 1.0) {
             resamplePhase_ -= 1.0;
-            const float alpha = doInAa
-                ? std::clamp(static_cast<float>(resamplePhase_ * invStep), 0.0f, 1.0f)
-                : 0.0f;
+            float alpha = 0.0f;
+            if (doInAa)
+                alpha = std::clamp(static_cast<float>(resamplePhase_ * invStep), 0.0f, 1.0f);
             const int32_t inL = floatToInt24(doInAa ? (filtL + alpha * (extInPrev_[0] - filtL)) : filtL);
             const int32_t inR = floatToInt24(doInAa ? (filtR + alpha * (extInPrev_[1] - filtR)) : filtR);
             float frame[6]{};
             stepOneNativeFrame(inL, inR, frame);
             for (int c = 0; c < 6; ++c) {
-                const float v = doRecon
-                    ? applyBiquadCascade(frame[c], reconCoeff_, reconState_[c], kReconStages)
-                    : frame[c];
+                if (c >= 2 && c <= 3 && !wantOut2)
+                    continue;
+                if (c >= 4 && !wantOut3)
+                    continue;
+                float v = frame[c];
+                if (doRecon)
+                    v = applyBiquadCascade(frame[c], reconCoeff_, reconState_[c], kReconStages);
                 hist_[c][0] = hist_[c][1];
                 hist_[c][1] = hist_[c][2];
                 hist_[c][2] = hist_[c][3];
@@ -615,6 +660,8 @@ void VirusClassicBoard::copyStateFrom(const VirusClassicBoard& src) {
     std::memcpy(reconState_, src.reconState_, sizeof(reconState_));
     std::memcpy(inAaState_, src.inAaState_, sizeof(inAaState_));
     std::memcpy(extInPrev_, src.extInPrev_, sizeof(extInPrev_));
+    out2Active_ = src.out2Active_;
+    out3Active_ = src.out3Active_;
     booted_ = src.booted_;
     pots_ = src.pots_;
     switchRows_ = src.switchRows_;

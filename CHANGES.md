@@ -1,5 +1,8 @@
 # OpenAM-VirusClassic changes
 
+## 1.0.9
+- Accelerated `DSP56362` and `80C535` real-time DAW throughput on Windows (`/clang:-O3` core flags, `preserve_most` cold helpers on x64/ARM64, in-object memory arrays, `OMR.DE` ROM overlay, fast linear dual-parallel AGU, direct `80C535` fast-memory pointers, dirty-driven parameter sync, and skipped `OUT 2`/`OUT 3` resampling when auxiliary buses are disabled).
+
 ## 1.0.8
 - Added a 20 px bottom version footer bar showing `v1.0.8` across normal, Deep Edit, and Silicon views without overlapping controls, keybed, wood cheeks, or the resize grip.
 - Excluded Python host/test processes (`python`, `python3*`, `pythonw`) from automatic last-session state persistence.

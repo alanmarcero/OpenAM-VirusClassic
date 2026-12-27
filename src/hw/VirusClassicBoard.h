@@ -158,6 +158,8 @@ private:
     bool reconEnabled_ = false;
     bool inAaEnabled_ = false;
     bool unityRate_ = false;
+    bool out2Active_ = false;
+    bool out3Active_ = false;
     float hist_[6][4]{};
     bool booted_ = false;
 

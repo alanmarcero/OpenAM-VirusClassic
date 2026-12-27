@@ -31,6 +31,11 @@ public:
 
     void setCodeBus(CodeReadFn r) { codeRead_ = std::move(r); }
     void setXDataBus(XDataReadFn r, XDataWriteFn w) { xRead_ = std::move(r); xWrite_ = std::move(w); }
+    void setFastMemory(const uint8_t* flash512k, uint8_t* sysRam32k, uint8_t* nvram128k) noexcept {
+        fastFlash_ = flash512k;
+        fastSysRam_ = sysRam32k;
+        fastNvram_ = nvram128k;
+    }
     void setPort1Callbacks(PortReadFn r, PortWriteFn w) { p1Read_ = std::move(r); p1Write_ = std::move(w); }
     void setPort3Callbacks(PortReadFn r, PortWriteFn w) { p3Read_ = std::move(r); p3Write_ = std::move(w); }
     void setPort4Callbacks(PortReadFn r, PortWriteFn w) { p4Read_ = std::move(r); p4Write_ = std::move(w); }
@@ -115,6 +120,9 @@ private:
     PortWriteFn p5Write_;
     AdcReadFn adcRead_;
     UartTxFn uartTxFn_;
+    const uint8_t* fastFlash_ = nullptr;
+    uint8_t* fastSysRam_ = nullptr;
+    uint8_t* fastNvram_ = nullptr;
 
     int irqDepth_ = 0;
     int irqPrioStack_[8]{};
@@ -133,7 +141,16 @@ private:
     size_t rxHead_ = 0;
     size_t rxTail_ = 0;
 
-    uint8_t codeByte(uint16_t addr) const { return codeRead_ ? codeRead_(addr) : 0xFF; }
+    uint8_t codeByte(uint16_t addr) const {
+        if (fastFlash_) {
+            if (addr < 0x8000u)
+                return fastFlash_[addr];
+            return fastFlash_[((uint32_t(P5 >> 4) & 0x0Fu) << 15) | (addr & 0x7FFFu)];
+        }
+        if (codeRead_)
+            return codeRead_(addr);
+        return 0xFF;
+    }
     uint8_t fetch() { return codeByte(PC++); }
 
     uint8_t regIdx(int r) const { return static_cast<uint8_t>((PSW & 0x18u) | (r & 7)); }

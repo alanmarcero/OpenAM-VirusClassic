@@ -8,6 +8,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
+#include <emmintrin.h>
+#endif
 #include <initializer_list>
 #include <map>
 #include <utility>
@@ -440,6 +443,10 @@ OpenAMVirusClassicProcessor::OpenAMVirusClassicProcessor()
     for (auto& pk : outPeakNow_)
         pk.store(0.0f, std::memory_order_relaxed);
 
+    paramDirtyListener_.seq = &paramDirtySeq_;
+    for (auto* p : getParameters())
+        p->addListener(&paramDirtyListener_);
+
     const auto& specs = virusclassic::paramSpecs();
     paramSpecList_.reserve(specs.size());
     paramRawList_.reserve(specs.size());
@@ -521,6 +528,8 @@ OpenAMVirusClassicProcessor::OpenAMVirusClassicProcessor()
 OpenAMVirusClassicProcessor::~OpenAMVirusClassicProcessor() {
     cancelPendingUpdate();
     lastSession_.shutdown();
+    for (auto* p : getParameters())
+        p->removeListener(&paramDirtyListener_);
     if (ownsTempUserBanksRoot_)
         removeOwnedTempDir(userBanksRoot_);
 }
@@ -1049,8 +1058,16 @@ void OpenAMVirusClassicProcessor::syncChangedParamsToBoard() noexcept {
     if ((seq0 & 1u) != 0u)
         return;
 
+    const bool syncChanged = (seq0 != lastObservedSyncSeq_);
+    const uint64_t dirtyNow = paramDirtySeq_.load(std::memory_order_relaxed);
+    const uint32_t ccRevNow = midiCc_.revision();
+    if (!syncChanged && !pendingReassertLocks_ &&
+        dirtyNow == lastObservedDirtySeq_ && ccRevNow == lastObservedCcRev_) {
+        return;
+    }
+
     const size_t n = paramSpecList_.size();
-    if (seq0 != lastObservedSyncSeq_) {
+    if (syncChanged) {
         const uint8_t mode = paramSyncMode_.load(std::memory_order_acquire);
         if (mode == kSyncModeFlush) {
             std::fill(adoptScratch_.begin(), adoptScratch_.end(), kUnsetLastSent);
@@ -1123,6 +1140,8 @@ void OpenAMVirusClassicProcessor::syncChangedParamsToBoard() noexcept {
         if (--budget <= 0)
             return;
     }
+    lastObservedDirtySeq_ = dirtyNow;
+    lastObservedCcRev_ = ccRevNow;
 }
 
 void OpenAMVirusClassicProcessor::handleIncomingMidiOnAudioThread(const juce::MidiBuffer& midi,
@@ -1279,14 +1298,24 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     const int numSamples = buffer.getNumSamples();
     const int totalCh = buffer.getNumChannels();
 
-    const juce::SpinLock::ScopedTryLockType guard(boardLock_);
-    if (!guard.isLocked()) {
+    bool locked = boardLock_.tryEnter();
+    for (int spin = 0; !locked && spin < 512; ++spin) {
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
+        _mm_pause();
+#endif
+        locked = boardLock_.tryEnter();
+    }
+    if (!locked) {
         buffer.clear();
         for (const auto meta : midiMessages)
             deferredMidi_.addEvent(meta.data, meta.numBytes, 0);
         midiMessages.clear();
         return;
     }
+    struct BoardLockRelease {
+        juce::SpinLock& lk;
+        ~BoardLockRelease() { lk.exit(); }
+    } guard{ boardLock_ };
     if (!deferredMidi_.isEmpty()) {
         deferredMidi_.addEvents(midiMessages, 0, -1, 0);
         midiMessages.swapWith(deferredMidi_);
@@ -1366,11 +1395,13 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     while (offset < numSamples) {
         const int chunk = std::min(kChunkSize, numSamples - offset);
         float* mL = mainL + offset;
-        float* mR = hasMainR ? (mainR + offset) : monoScratchR_.data();
-        float* o2L = hasOut2 ? (out2L + offset) : out2ScratchL_.data();
-        float* o2R = hasOut2 ? (out2R + offset) : out2ScratchR_.data();
-        float* o3L = hasOut3 ? (out3L + offset) : out3ScratchL_.data();
-        float* o3R = hasOut3 ? (out3R + offset) : out3ScratchR_.data();
+        float* mR = monoScratchR_.data();
+        if (hasMainR)
+            mR = mainR + offset;
+        float* o2L = hasOut2 ? (out2L + offset) : nullptr;
+        float* o2R = hasOut2 ? (out2R + offset) : nullptr;
+        float* o3L = hasOut3 ? (out3L + offset) : nullptr;
+        float* o3R = hasOut3 ? (out3R + offset) : nullptr;
         const float* eL = nullptr;
         const float* eR = nullptr;
         if (hasExtIn) {
@@ -1429,16 +1460,30 @@ void OpenAMVirusClassicProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             const float mono = 0.5f * (l + r);
             peaks[0] = std::max(peaks[0], std::abs(l));
             peaks[1] = std::max(peaks[1], std::abs(r));
-            peaks[2] = std::max(peaks[2], std::abs(o2L[i]));
-            peaks[3] = std::max(peaks[3], std::abs(o2R[i]));
-            peaks[4] = std::max(peaks[4], std::abs(o3L[i]));
-            peaks[5] = std::max(peaks[5], std::abs(o3R[i]));
+            if (hasOut2) {
+                peaks[2] = std::max(peaks[2], std::abs(o2L[i]));
+                peaks[3] = std::max(peaks[3], std::abs(o2R[i]));
+            }
+            if (hasOut3) {
+                peaks[4] = std::max(peaks[4], std::abs(o3L[i]));
+                peaks[5] = std::max(peaks[5], std::abs(o3R[i]));
+            }
             if ((i & 1) == 0) {
                 scopeRing_[static_cast<size_t>(scopeWritePos_)] = mono;
                 scopeWritePos_ = (scopeWritePos_ + 1) & (kScopeSize - 1);
             }
             if (!hasMainR)
                 mL[i] = mono;
+        }
+        if (!hasOut2) {
+            constexpr float kRawScale = 1.0f / 8388608.0f;
+            peaks[2] = std::max(peaks[2], std::abs(static_cast<float>(board_->dsp.esai.out2[0]) * kRawScale));
+            peaks[3] = std::max(peaks[3], std::abs(static_cast<float>(board_->dsp.esai.out2[1]) * kRawScale));
+        }
+        if (!hasOut3) {
+            constexpr float kRawScale = 1.0f / 8388608.0f;
+            peaks[4] = std::max(peaks[4], std::abs(static_cast<float>(board_->dsp.esai.out3[0]) * kRawScale));
+            peaks[5] = std::max(peaks[5], std::abs(static_cast<float>(board_->dsp.esai.out3[1]) * kRawScale));
         }
         offset += chunk;
     }
@@ -3100,11 +3145,15 @@ void OpenAMVirusClassicProcessor::getStateInformation(juce::MemoryBlock& destDat
         root->addChildElement(abXml.release());
 
     // Persist 128 KB battery-backed SRAM (Multi + Bank A + Bank B)
-    juce::MemoryBlock nvMb;
+    juce::MemoryBlock nvMb(virusclassic::VirusClassicBoard::kNvramSize);
+    size_t nvCopied = 0;
     {
         const juce::SpinLock::ScopedLockType guard(boardLock_);
-        nvMb.append(board_->nvram.data(), board_->nvram.size());
+        nvCopied = std::min(nvMb.getSize(), board_->nvram.size());
+        if (nvCopied > 0)
+            std::memcpy(nvMb.getData(), board_->nvram.data(), nvCopied);
     }
+    nvMb.setSize(nvCopied);
     root->setAttribute("nvram128k", nvMb.toBase64Encoding());
     copyXmlToBinary(*root, destData);
 }

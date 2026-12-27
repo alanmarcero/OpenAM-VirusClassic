@@ -166,6 +166,9 @@ if(OPENAMVIRUSCLASSIC_BUILD_PLUGIN)
         JUCE_DISPLAY_SPLASH_SCREEN=0
         JUCE_REPORT_APP_USAGE=0
         OPENAM_VIRUSCLASSIC_TRADEMARK_FREE=${VC_TM_FLAG})
+    if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(OpenAMVirusClassic PRIVATE $<$<NOT:$<CONFIG:Debug>>:/clang:-O3>)
+    endif()
     target_link_libraries(OpenAMVirusClassic
         PRIVATE
             virusclassic_core
