@@ -813,7 +813,8 @@ void testOs490ParamsDeepEditAndUserBanks() {
     check(!proc.getExtendedSettings().qwertyCaptureEnabled, "qwertyCaptureEnabled defaults to false");
     proc.setSavedEditorSize(9999, 9999);
     std::unique_ptr<OpenAMVirusClassicEditor> ed(static_cast<OpenAMVirusClassicEditor*>(proc.createEditor()));
-    check(ed->getWidth() <= 2760 && ed->getHeight() <= 1212, "Oversized saved editor size is clamped");
+    const int maxH = juce::roundToInt((virusclassic::ui::kBaseH + OpenAMVirusClassicEditor::kFooterH) * 1.50f);
+    check(ed->getWidth() <= 2760 && ed->getHeight() <= maxH, "Oversized saved editor size is clamped");
     if (const auto* disp = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) {
         if (disp->userArea.getWidth() >= 920 && disp->userArea.getHeight() >= 380) {
             check(ed->getWidth() <= disp->userArea.getWidth() &&
@@ -831,8 +832,13 @@ void testOs490ParamsDeepEditAndUserBanks() {
     check(allKnobsValid && virusclassic::ui::knobDefs().size() == 32u,
           "All 32 front-panel knob param IDs exist in APVTS");
 
-    ed->setSize(static_cast<int>(virusclassic::ui::kBaseW), static_cast<int>(virusclassic::ui::kBaseH));
+    ed->setSize(static_cast<int>(virusclassic::ui::kBaseW),
+                static_cast<int>(virusclassic::ui::kBaseH) + OpenAMVirusClassicEditor::kFooterH);
+    check(ed->panel().getBoundsInParent().getBottom() == ed->getHeight() - OpenAMVirusClassicEditor::kFooterH,
+          "Normal view panel stops above 20 px version footer");
     ed->panel().setDrawerMode(virusclassic::ui::VirusClassicPanel::DrawerMode::DeepEdit);
+    check(ed->panel().getBoundsInParent().getBottom() == ed->getHeight() - OpenAMVirusClassicEditor::kFooterH,
+          "Deep Edit view panel stops above 20 px version footer");
     for (int t = 0; t < 6; ++t) {
         ed->panel().setDeepEditTab(t);
         const auto errs = ed->panel().verifyLayoutInvariants();
@@ -840,6 +846,10 @@ void testOs490ParamsDeepEditAndUserBanks() {
             std::printf("DEEP TAB %d INVARIANT FAIL: %s\n", t, e.toRawUTF8());
         check(errs.empty(), "Deep Edit tab layout has zero overlaps or OOB");
     }
+    ed->panel().setDrawerMode(virusclassic::ui::VirusClassicPanel::DrawerMode::Silicon);
+    check(ed->panel().getBoundsInParent().getBottom() == ed->getHeight() - OpenAMVirusClassicEditor::kFooterH,
+          "Silicon view panel stops above 20 px version footer");
+    ed->panel().setDrawerMode(virusclassic::ui::VirusClassicPanel::DrawerMode::None);
 
     // Verify Analog Unison Ensemble parameters exist and process cleanly when enabled
     auto* uOn = proc.apvts().getParameter("openam_unison_on");
@@ -1018,6 +1028,12 @@ void testReviewFixups() {
     const auto frame = virusclassic::buildSingleDumpSysex(0x00u, 0x40u, mutated.data());
     check(suite::LastSessionState::writeFileAtomic(tmpSyx, frame.data(), frame.size()),
           "Shared writeFileAtomic writes temp .syx");
+    check(suite::LastSessionState::isPluginHelperProcessName("python") &&
+              suite::LastSessionState::isPluginHelperProcessName("python3") &&
+              suite::LastSessionState::isPluginHelperProcessName("python3.12") &&
+              suite::LastSessionState::isPluginHelperProcessName("pythonw") &&
+              !suite::LastSessionState::isPluginHelperProcessName("reaper"),
+          "LastSessionState excludes python/python3*/pythonw helper processes");
     juce::String importStatus;
     check(!proc.importSysexFile(tmpSyx, &importStatus) && !proc.getStatusToast().startsWith("Imported "),
           "importSysexFile propagates false and error toast when ring is full");
@@ -1210,7 +1226,7 @@ void testReviewFixups() {
 
     // PatchBrowserComponent::selectedBankId() routes Save/Save As into the selected user_* bank (fallback user_User)
     check(proc.createUserPatchBank("CustomBank"), "createUserPatchBank CustomBank succeeds");
-    ed->setSize(1440, 632);
+    ed->setSize(1440, 648);
     ed->setBrowserOverlayVisible(true);
     auto findChild = [](auto&& self, juce::Component& root, auto&& pred) -> juce::Component* {
         if (pred(root))

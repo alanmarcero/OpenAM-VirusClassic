@@ -253,7 +253,10 @@ public:
             || exeLower.contains("clap-validator")
             || exeLower.contains("vst3plugintesthost")
             || exeLower.contains("openamvirusclassicshot")
-            || exeLower.startsWith("test_virusclassic_");
+            || exeLower.startsWith("test_virusclassic_")
+            || exeLower == "python"
+            || exeLower.startsWith("python3")
+            || exeLower == "pythonw";
     }
 
     static bool isPluginHelperProcess()

@@ -16,6 +16,8 @@
 class OpenAMVirusClassicEditor final : public juce::AudioProcessorEditor,
                                        public juce::FileDragAndDropTarget {
 public:
+    static constexpr int kFooterH = 20;
+
     explicit OpenAMVirusClassicEditor(OpenAMVirusClassicProcessor& processor);
     ~OpenAMVirusClassicEditor() override;
 

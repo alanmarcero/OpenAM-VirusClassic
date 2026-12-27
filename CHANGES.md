@@ -1,5 +1,10 @@
 # OpenAM-VirusClassic changes
 
+## 1.0.8
+- Added a 20 px bottom version footer bar showing `v1.0.8` across normal, Deep Edit, and Silicon views without overlapping controls, keybed, wood cheeks, or the resize grip.
+- Excluded Python host/test processes (`python`, `python3*`, `pythonw`) from automatic last-session state persistence.
+- Enabled `/Zc:lambda` on MSVC and separated deterministic DSP56362 idle-load checks from CI wall-clock timing jitter.
+
 ## 1.0.7
 - Added Single vs Multi `.syx` export tooltips, section-qualified stepper and switch tooltips, Unison model and `[CC n]` knob tooltips, wheel/meter tooltips, and `Osc 3 Detune` UI labels.
 - Synchronized Multi Mix strip levels and pans from live emulated RAM, linked `F1+F2` right-click Value edits across both filters, and widened the `A>B` toolbar button.

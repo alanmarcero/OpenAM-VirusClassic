@@ -52,7 +52,7 @@ OpenAMVirusClassicEditor::OpenAMVirusClassicEditor(OpenAMVirusClassicProcessor& 
 
     setResizable(true, true);
     const float logW = virusclassic::ui::kBaseW;
-    const float logH = static_cast<float>(panel_.desiredLogicalHeight());
+    const float logH = static_cast<float>(panel_.desiredLogicalHeight() + kFooterH);
     const int minW = juce::roundToInt(logW * 0.50f);
     const int minH = juce::roundToInt(logH * 0.50f);
     const int maxW = juce::roundToInt(logW * 1.50f);
@@ -128,7 +128,7 @@ void OpenAMVirusClassicEditor::applyAspectAndResizeLimits(float logW, float logH
 
 void OpenAMVirusClassicEditor::updateWindowAspect() {
     const float logW = virusclassic::ui::kBaseW;
-    const float logH = static_cast<float>(panel_.desiredLogicalHeight());
+    const float logH = static_cast<float>(panel_.desiredLogicalHeight() + kFooterH);
     // Capture current user scale before setResizeLimits clamps an uninitialized 0x0 editor
     const float scale = (getWidth() > 200) ? (float(getWidth()) / logW) : kDefaultScale;
     applyAspectAndResizeLimits(logW, logH);
@@ -143,6 +143,16 @@ void OpenAMVirusClassicEditor::updateWindowAspect() {
 
 void OpenAMVirusClassicEditor::paint(juce::Graphics& g) {
     g.fillAll(juce::Colour(0xFF0E0F13u));
+    const auto footer = getLocalBounds().removeFromBottom(kFooterH);
+    g.setColour(virusclassic::ui::Palette::kTopBarBg);
+    g.fillRect(footer);
+    g.setColour(virusclassic::ui::Palette::kTopBarBorder);
+    g.fillRect(footer.getX(), footer.getY(), footer.getWidth(), 1);
+    g.setColour(virusclassic::ui::Palette::kInkSoft.withAlpha(0.68f));
+    g.setFont(juce::FontOptions(11.5f));
+    g.drawText("v" JucePlugin_VersionString,
+               footer.reduced(8, 1).withTrimmedRight(18),
+               juce::Justification::centredRight, false);
 }
 
 void OpenAMVirusClassicEditor::resized() {
@@ -152,16 +162,18 @@ void OpenAMVirusClassicEditor::resized() {
         return;
     const int logW = static_cast<int>(virusclassic::ui::kBaseW);
     const int logH = panel_.desiredLogicalHeight();
+    const auto content = getLocalBounds().withTrimmedBottom(kFooterH);
+    const int contentH = std::max(1, content.getHeight());
     if (!suppressingSizeSave_ &&
         panel_.drawerMode() == virusclassic::ui::VirusClassicPanel::DrawerMode::None &&
         w >= 920 && h >= 380)
         processor_.setSavedEditorSize(w, h);
 
     panel_.setBounds(0, 0, logW, logH);
-    panel_.setTransform(juce::AffineTransform::scale(float(w) / float(logW), float(h) / float(logH)));
+    panel_.setTransform(juce::AffineTransform::scale(float(w) / float(logW), float(contentH) / float(logH)));
 
-    const int topPx = juce::roundToInt(virusclassic::ui::kTopBarH * (float(h) / float(logH)));
-    const auto overlay = juce::Rectangle<int>(0, topPx, w, std::max(120, h - topPx)).reduced(18, 14);
+    const int topPx = juce::roundToInt(virusclassic::ui::kTopBarH * (float(contentH) / float(logH)));
+    const auto overlay = juce::Rectangle<int>(0, topPx, w, std::max(120, contentH - topPx)).reduced(18, 14);
     if (patchBrowser_ != nullptr)
         patchBrowser_->setBounds(overlay);
     if (settingsDialog_ != nullptr)
@@ -432,7 +444,7 @@ void OpenAMVirusClassicEditor::toggleSettingsDialog() {
         cb.onLoadCcProfile = [this](const juce::File& f) { processor_.midiCc().loadProfile(f); };
         cb.onZoomPresetSelected = [this](float scale) {
             const float logW = virusclassic::ui::kBaseW;
-            const float logH = static_cast<float>(panel_.desiredLogicalHeight());
+            const float logH = static_cast<float>(panel_.desiredLogicalHeight() + kFooterH);
             const float eff = (scale <= 0.0f) ? kDefaultScale : std::clamp(scale, 0.50f, 1.50f);
             const auto sz = clampSizeToDisplay(juce::roundToInt(logW * eff), double(logW) / double(logH),
                                                juce::roundToInt(logW * 0.50f), juce::roundToInt(logH * 0.50f),

@@ -75,7 +75,7 @@ bool renderMode(OpenAMVirusClassicProcessor& proc, const juce::File& outFile, fl
         ed->panel().setDrawerMode(DM::None);
 
     const float logW = virusclassic::ui::kBaseW;
-    const float logH = static_cast<float>(ed->panel().desiredLogicalHeight());
+    const float logH = static_cast<float>(ed->panel().desiredLogicalHeight() + OpenAMVirusClassicEditor::kFooterH);
     ed->setSize(static_cast<int>(logW), static_cast<int>(logH));
 
     auto snap = proc.captureUiSnapshot(true);
@@ -209,7 +209,8 @@ int runVerifyUi() {
     std::unique_ptr<OpenAMVirusClassicEditor> ed(static_cast<OpenAMVirusClassicEditor*>(proc.createEditor()));
     check(ed != nullptr, "Editor constructed");
     check(ed->getWantsKeyboardFocus(), "EDITOR_WANTS_KEYBOARD_FOCUS is true");
-    ed->setSize(static_cast<int>(virusclassic::ui::kBaseW), static_cast<int>(virusclassic::ui::kBaseH));
+    ed->setSize(static_cast<int>(virusclassic::ui::kBaseW),
+                static_cast<int>(virusclassic::ui::kBaseH) + OpenAMVirusClassicEditor::kFooterH);
 
     const auto errs = ed->panel().verifyLayoutInvariants();
     for (const auto& e : errs)
