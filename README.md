@@ -59,9 +59,9 @@ cmake --build build --config Release --parallel 4
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-## Licensing
+## License
 
-- Source code is licensed under the **Mozilla Public License 2.0** (`LICENSE`), written clean-room from hardware datasheets and the Virus Classic manual (no GPL-3.0 `dsp56300`/`gearmulator` or MAME code).
-- Embedded static fonts under `fonts/` are licensed under the SIL Open Font License 1.1 (`fonts/OFL-*.txt`).
-- Bundled preset banks under `presets/` are authored by Alan Marcero, separate from `roms/`; see [`presets/README.md`](presets/README.md).
-- The firmware files in `roms/` are excluded from the MPL-2.0 grant; see [`roms/README.md`](roms/README.md).
+Distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md). Bundled UI fonts under `fonts/` are licensed under the SIL Open Font License 1.1 (`fonts/OFL-*.txt`).
+
+- Firmware files under `roms/` are excluded from the AGPL-3.0 source grant and remain under their original copyright; see [`roms/README.md`](roms/README.md).
+- Historical/community third-party `.syx` banks under `presets/` are excluded from the AGPL-3.0 source grant; see [`presets/README.md`](presets/README.md).
