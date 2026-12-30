@@ -69,9 +69,8 @@ public:
         int currentBank = 0;
         int currentProgram = 0;
         int activeSlot = 0;
-        bool usingBundledRom = true;
-        bool romValid = true;
-        bool booted = true;
+        bool romValid = false;
+        bool booted = false;
         std::array<float, kScopeSize> scope{};
     };
 
@@ -124,8 +123,7 @@ public:
     // ROM & SysEx I/O (runs boot outside audio lock, swaps board pointer atomically)
     bool loadRomFromFile(const juce::File& file, juce::String* statusOut = nullptr);
     bool loadRomFromMidPair(const juce::File& firstMid, const juce::File& secondMid, juce::String* statusOut = nullptr);
-    bool restoreBundledRom(juce::String* statusOut = nullptr);
-    bool isUsingBundledRom() const noexcept { return usingBundledRom_.load(std::memory_order_relaxed); }
+    bool hasLoadedRom() const noexcept { return romValid_.load(std::memory_order_relaxed); }
     juce::String getRomSummary() const;
     juce::String getRomSourceLabel() const;
 
@@ -268,9 +266,10 @@ private:
     bool applyExtendedSettingsInternal(const suite::ExtendedSettings& next);
     std::array<uint8_t, 256> captureEditBufferSnapshot(int bank) const;
     void restoreEditBufferAndLabel(int bank, int prog, const juce::String& ebB64, const juce::String& userName);
-    bool loadRomFromFileInternal(const juce::File& file, juce::String* statusOut, bool rebuildBanks);
+    bool loadRomFromFileInternal(const juce::File& file, juce::String* statusOut, bool rebuildBanks, bool persistPath);
+    bool loadInitialRom();
     bool installBootedBoard(std::unique_ptr<virusclassic::VirusClassicBoard> fresh,
-                            const juce::String& label, bool bundled, bool rebuildBanks);
+                            const juce::String& label, bool rebuildBanks, bool showToast = true);
     void snapshotAllBanksFromBoard(const virusclassic::VirusClassicBoard& src);
     void storeRamBanksToCache(const uint8_t* bank8Ptr, const uint8_t* bank0Ptr, const uint8_t* bank1Ptr);
     void refreshRamBanksFromBoard();
@@ -433,8 +432,8 @@ private:
 
     // Non-RT string metadata lock (never acquired on the audio thread).
     mutable juce::SpinLock telLock_;
-    juce::String romSourceLabel_{ "Bundled OS 4.90 Build 061" };
-    juce::String romSummary_{ "Bundled Virus Classic OS 4.90 Build 061 (CRC32 a202e443)" };
+    juce::String romSourceLabel_{ "No ROM loaded" };
+    juce::String romSummary_{ "No Virus Classic OS 4.90 ROM loaded" };
     juce::String customRomPath_;
     juce::String statusToast_;
     juce::String activeUserPatchName_;
@@ -444,7 +443,7 @@ private:
 
     std::atomic<int> currentBank_{ 0 };
     std::atomic<int> currentProgram_{ 0 };
-    std::atomic<bool> usingBundledRom_{ true };
+    std::atomic<bool> romValid_{ false };
     std::atomic<bool> snapshotFrozen_{ false };
     std::atomic<int> savedEditorW_{ kDefaultEditorW };
     std::atomic<int> savedEditorH_{ kDefaultEditorH };

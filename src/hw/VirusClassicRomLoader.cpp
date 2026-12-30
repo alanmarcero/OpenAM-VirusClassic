@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-VirusClassic) */
 #include "hw/VirusClassicRomLoader.h"
-#include "hw/VirusClassicBundledRom.h"
 
 #include <algorithm>
 #include <array>
@@ -329,11 +328,9 @@ std::string findFirmwareTag(const std::vector<uint8_t>& flash) {
 
 bool finalizeFlashImage(std::vector<uint8_t>&& flash,
                         const std::string& sourceLabel,
-                        bool isBundled,
                         VirusClassicRomImage& out) {
     out = VirusClassicRomImage{};
     out.sourcePath = sourceLabel;
-    out.bundled = isBundled;
     if (flash.size() != VirusClassicRomImage::kFlashSize) {
         out.statusMessage = "Expected 524,288-byte Virus Classic flash image";
         return false;
@@ -359,8 +356,7 @@ bool finalizeFlashImage(std::vector<uint8_t>&& flash,
     out.flash = std::move(flash);
     out.valid = true;
     out.statusMessage = out.officialVcl490
-        ? (isBundled ? "Bundled Virus Classic OS 4.90 Build 061 verified"
-                     : "Virus Classic OS 4.90 Build 061 verified")
+        ? "Virus Classic OS 4.90 Build 061 verified"
         : ("Virus Classic / B ROM loaded (" + tag + ")");
     return true;
 }
@@ -489,7 +485,7 @@ bool tryLoadFromZipBuffer(const uint8_t* data, size_t size,
                                                          secondMid.data(), secondMid.size(),
                                                          label, out);
     if (rawBin.size() == VirusClassicRomImage::kFlashSize)
-        return finalizeFlashImage(std::move(rawBin), label, false, out);
+        return finalizeFlashImage(std::move(rawBin), label, out);
     return false;
 }
 
@@ -809,18 +805,6 @@ bool VirusClassicRomLoader::inflateRaw(const uint8_t* src, size_t srcLen,
     return true;
 }
 
-bool VirusClassicRomLoader::loadBundledRom(VirusClassicRomImage& out) {
-    std::vector<uint8_t> flash(VirusClassicRomImage::kFlashSize, 0xFF);
-    uint32_t frames = 0;
-    if (!decodeSmfToFlash(bundledFirstMidData(), bundledFirstMidSize(), flash, frames) ||
-        !decodeSmfToFlash(bundledSecondMidData(), bundledSecondMidSize(), flash, frames)) {
-        out = VirusClassicRomImage{};
-        out.statusMessage = "Failed decoding bundled Virus Classic OS 4.90 firmware";
-        return false;
-    }
-    return finalizeFlashImage(std::move(flash), "Bundled OS 4.90 Build 061", true, out);
-}
-
 bool VirusClassicRomLoader::loadFromMidBuffers(const uint8_t* firstData, size_t firstSize,
                                                const uint8_t* secondData, size_t secondSize,
                                                const std::string& sourceLabel, VirusClassicRomImage& out) {
@@ -837,7 +821,7 @@ bool VirusClassicRomLoader::loadFromMidBuffers(const uint8_t* firstData, size_t 
         out.statusMessage = "Incomplete Virus Classic MIDI image (missing First/Second pair)";
         return false;
     }
-    return finalizeFlashImage(std::move(flash), sourceLabel, false, out);
+    return finalizeFlashImage(std::move(flash), sourceLabel, out);
 }
 
 bool VirusClassicRomLoader::loadFromMidPair(const std::string& firstMidPath,
@@ -869,7 +853,7 @@ bool VirusClassicRomLoader::loadFromMemory(const uint8_t* data, size_t size,
 
     if (size == VirusClassicRomImage::kFlashSize) {
         std::vector<uint8_t> copy(data, data + size);
-        return finalizeFlashImage(std::move(copy), sourceLabel, false, out);
+        return finalizeFlashImage(std::move(copy), sourceLabel, out);
     }
 
     out.statusMessage = "Not a recognized Virus Classic ROM (.zip, .mid pair, or 512 KB .bin)";
@@ -964,11 +948,15 @@ std::string VirusClassicRomLoader::findDefaultRomPath() {
             return;
         const std::string home(env);
         searchDirs.push_back(home + "/Documents/Alan Marcero/OpenAM-VirusClassic/ROMs");
+        searchDirs.push_back(home + "/Documents/OpenAM-VirusClassic/ROMs");
         searchDirs.push_back(home + "/Downloads");
         searchDirs.push_back(home + "/Desktop");
     };
     addHome(std::getenv("USERPROFILE"));
     addHome(std::getenv("HOME"));
+    searchDirs.push_back(".");
+    searchDirs.push_back("roms");
+    searchDirs.push_back("../roms");
 
     static constexpr const char* kCandidates[] = {
         "Virus_Classic490x061_INT.zip",

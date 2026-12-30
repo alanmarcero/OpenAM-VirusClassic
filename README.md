@@ -6,11 +6,11 @@
 
 Cross-platform JUCE 8 synthesizer plugin and standalone app (**Windows VST3 / CLAP / Standalone `.exe`**, **macOS 11.0+ Universal `arm64;x86_64` VST3 / AU / CLAP / Standalone `.app` + `.pkg`**, and **Linux VST3 / LV2 / CLAP / Standalone**) executing the unmodified **Virus Classic OS 4.90 Build 061 (`vcl_490`)** firmware on clean-room emulated **Siemens `SAB 80C535-N` (12 MHz)** and **Motorola `DSP56362` (108 MHz boot / 100-101 MHz runtime)** silicon.
 
-## Pre-Loaded Firmware & Presets
+## Firmware ROM & Presets (Bring Your Own ROM)
 
-The unmodified OS 4.90 Build 061 firmware MIDI files (`roms/first_cl_061_release.mid` and `roms/second_cl_1024.mid`) are bundled directly in the repository and decoded at startup into the verified 512 KB flash image (`CRC32 a202e443`, `SHA-1 33d5f4ebbacc817ab1e5dd572e8dc755f6c5e253`). On fresh boot, RAM Bank `A` is seeded with **`Alan M Bank A`** and the plugin opens immediately onto **`A000 BA Air4Lfe`**, while RAM Bank `B` and ROM Banks `C-H` retain the factory Single presets (including immutable ROM Bank `C`, the factory copy of Bank `A` with `C000 AutoBendBC` and `C127 - START -`) and the **128 Multi presets** remap Bank `A` part references to ROM Bank `C`. Both embedded read-only preset banks by Alan Marcero remain featured at the top of the Patch Browser (**`Alan M Bank A`**, 128 presets, and **`Alan M: Virus TI Classic`**, 63 presets; **1,343 presets** total — see [`presets/README.md`](presets/README.md)). *(In the official `roms/second_cl_1024.mid` image, Bank G and Bank H, flash Sectors 14 and 15, are byte-identical across all 128 presets, `CRC32 0xef720974`.)*
+No firmware ROM files are distributed with this repository or its releases. Supply your own legally obtained **Virus Classic OS 4.90 Build 061** (`cmd=0x59`) or compatible Virus B OS 4.90 image (`.zip`, `.mid` pair, or raw `524,288`-byte `.bin`) via **`LOAD ROM`** (top bar or Settings), drag-and-drop, or the auto-discovered `ROMs` folder (see [`roms/README.md`](roms/README.md)). *(When loading a `.zip` archive, `OS in Chunks/` is automatically ignored.)*
 
-You can also drag and drop or use **`LOAD ROM`** (top bar or Settings) to load a custom Virus Classic OS 4.90 (`cmd=0x59`) or compatible Virus B OS 4.90 (`.zip`, `.mid` pair, or raw `524,288`-byte `.bin`) dump and restore the bundled firmware at any time. *(When loading a `.zip` archive, `OS in Chunks/` is automatically ignored.)*
+Once your verified 512 KB flash image (`CRC32 a202e443`, `SHA-1 33d5f4ebbacc817ab1e5dd572e8dc755f6c5e253`) boots, RAM Bank `A` is seeded with **`Alan M Bank A`** and the plugin opens onto **`A000 BA Air4Lfe`**, while RAM Bank `B` and ROM Banks `C-H` retain the factory Single presets (including immutable ROM Bank `C`, the factory copy of Bank `A` with `C000 AutoBendBC` and `C127 - START -`) and the **128 Multi presets** remap Bank `A` part references to ROM Bank `C`. Both embedded read-only preset banks by Alan Marcero remain featured at the top of the Patch Browser (**`Alan M Bank A`**, 128 presets, and **`Alan M: Virus TI Classic`**, 63 presets; **1,343 presets** total with ROM loaded — see [`presets/README.md`](presets/README.md)). *(In the official OS 4.90 image, Bank G and Bank H, flash Sectors 14 and 15, are byte-identical across all 128 presets, `CRC32 0xef720974`.)*
 
 ## Hardware Architecture
 
@@ -63,5 +63,5 @@ ctest --test-dir build -C Release --output-on-failure
 
 Distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md). Bundled UI fonts under `fonts/` are licensed under the SIL Open Font License 1.1 (`fonts/OFL-*.txt`).
 
-- Firmware files under `roms/` are excluded from the AGPL-3.0 source grant and remain under their original copyright; see [`roms/README.md`](roms/README.md).
-- Historical/community third-party `.syx` banks under `presets/` are excluded from the AGPL-3.0 source grant; see [`presets/README.md`](presets/README.md).
+- No Virus Classic firmware ROM files are distributed with this repository or its releases; see [`roms/README.md`](roms/README.md) for Bring Your Own ROM setup.
+- Preset banks under `presets/` are authored by Alan Marcero; see [`presets/README.md`](presets/README.md).

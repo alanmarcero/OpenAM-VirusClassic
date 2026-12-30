@@ -9,3 +9,7 @@ dist/
 pluginval/
 pluginval-log/
 OpenAM-VirusClassic-v*/
+roms/*.mid
+roms/*.bin
+roms/*.rom
+roms/*.zip

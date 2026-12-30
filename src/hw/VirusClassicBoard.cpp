@@ -674,19 +674,6 @@ void VirusClassicBoard::copyStateFrom(const VirusClassicBoard& src) {
     wireCallbacks();
 }
 
-const VirusClassicBoard& VirusClassicBoard::bundledBootedTemplate() {
-    static const VirusClassicBoard kTemplate = []() {
-        VirusClassicBoard b;
-        VirusClassicRomImage img;
-        if (VirusClassicRomLoader::loadBundledRom(img) && img.valid) {
-            b.loadRom(img);
-            b.boot(12000);
-        }
-        return b;
-    }();
-    return kTemplate;
-}
-
 std::vector<uint8_t> VirusClassicBoard::captureNvramState() const {
     if (nvram.size() < kNvramSize || sysRam.size() < kSysRamSize)
         return {};

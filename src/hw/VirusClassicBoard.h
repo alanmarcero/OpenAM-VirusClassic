@@ -76,8 +76,6 @@ public:
     bool boot(int maxMs = 12000);
     // Copy complete booted silicon state from another instance and re-wire bus callbacks.
     void copyStateFrom(const VirusClassicBoard& src);
-    // Lazy once-per-process cold-booted board on the bundled OS 4.90 ROM for fast plugin instantiation.
-    static const VirusClassicBoard& bundledBootedTemplate();
 
     void setHostSampleRate(double sampleRate);
     double getHostSampleRate() const { return hostSampleRate_; }

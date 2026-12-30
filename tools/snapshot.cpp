@@ -252,18 +252,22 @@ int runVerifyUi() {
     }
     check(finite && midi.isEmpty(), "Mono 2048-sample processBlock finite and clears midi");
 
-    const float delayLevel = fxLevelAfterNoteOff({ { "delay_rev_mode", 1 }, { "delay_rev_send", 100 }, { "delay_time", 40 },
-                                                   { "delay_feedback", 100 }, { "delay_clock", 0 } });
-    const float reverbLevel = fxLevelAfterNoteOff({ { "delay_rev_mode", 2 }, { "delay_rev_send", 100 }, { "reverb_decay", 127 } });
-    std::printf("0.5 s after note-off: delay %.1f dBFS, reverb %.1f dBFS\n", delayLevel, reverbLevel);
-    check(delayLevel > -60.0f, "Delay at send 100, time 40, feedback 100 leaves echoes 0.5 s after note-off");
-    check(reverbLevel > -60.0f, "Reverb at decay 127 leaves a tail 0.5 s after note-off");
+    if (proc.captureUiSnapshot(false).booted) {
+        const float delayLevel = fxLevelAfterNoteOff({ { "delay_rev_mode", 1 }, { "delay_rev_send", 100 }, { "delay_time", 40 },
+                                                       { "delay_feedback", 100 }, { "delay_clock", 0 } });
+        const float reverbLevel = fxLevelAfterNoteOff({ { "delay_rev_mode", 2 }, { "delay_rev_send", 100 }, { "reverb_decay", 127 } });
+        std::printf("0.5 s after note-off: delay %.1f dBFS, reverb %.1f dBFS\n", delayLevel, reverbLevel);
+        check(delayLevel > -60.0f, "Delay at send 100, time 40, feedback 100 leaves echoes 0.5 s after note-off");
+        check(reverbLevel > -60.0f, "Reverb at decay 127 leaves a tail 0.5 s after note-off");
 
-    // A 0 dBFS note with the longest release through the maximum effects ends within the reported tail.
-    const double tail = proc.getTailLengthSeconds();
-    const double ring = maxFxRing(tail + 5.0);
-    std::printf("Tail: output falls below -60 dBFS %.1f s after note-off; tail %.0f s\n", ring, tail);
-    check(ring >= 0.0 && ring < tail, "The longest release through the maximum effects ends within the reported tail");
+        // A 0 dBFS note with the longest release through the maximum effects ends within the reported tail.
+        const double tail = proc.getTailLengthSeconds();
+        const double ring = maxFxRing(tail + 5.0);
+        std::printf("Tail: output falls below -60 dBFS %.1f s after note-off; tail %.0f s\n", ring, tail);
+        check(ring >= 0.0 && ring < tail, "The longest release through the maximum effects ends within the reported tail");
+    }
+    if (!proc.captureUiSnapshot(false).booted)
+        std::printf("[INFO] No Virus Classic OS 4.90 ROM loaded; skipped live DSP delay/reverb tail measurement.\n");
 
     std::printf("OpenAMVirusClassicShot --verify-ui: %s (%d failures)\n", fails == 0 ? "PASS" : "FAIL", fails);
     return fails == 0 ? 0 : 1;

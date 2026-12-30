@@ -1,5 +1,8 @@
 # OpenAM-VirusClassic changes
 
+## 1.0.10
+- Removed firmware ROM files from the repository and release builds (bring your own Virus Classic OS 4.90 `.zip`, `.mid` pair, or 512 KB `.bin` ROM via `LOAD ROM`, drag-and-drop, or the `ROMs` folder).
+
 ## 1.0.9
 - Accelerated `DSP56362` and `80C535` real-time DAW throughput on Windows (`/clang:-O3` core flags, `preserve_most` cold helpers on x64/ARM64, in-object memory arrays, `OMR.DE` ROM overlay, fast linear dual-parallel AGU, direct `80C535` fast-memory pointers, dirty-driven parameter sync, and skipped `OUT 2`/`OUT 3` resampling when auxiliary buses are disabled).
 

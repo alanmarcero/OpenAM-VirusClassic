@@ -454,12 +454,6 @@ void OpenAMVirusClassicEditor::toggleSettingsDialog() {
         cb.getLivePdcSamples = [this]() { return processor_.getLatencySamples(); };
         cb.getRomSummary = [this]() { return processor_.getRomSummary(); };
         cb.onLoadCustomRom = [this]() { promptLoadRomFile(); };
-        cb.onRestoreBundledRom = [this]() {
-            processor_.restoreBundledRom();
-            panel_.refreshFromProcessor();
-            if (settingsDialog_ != nullptr) settingsDialog_->refreshLiveStatus();
-            if (patchBrowser_ != nullptr) patchBrowser_->reload();
-        };
         cb.onClose = [this]() { grabKeyboardFocus(); resized(); };
 
         const auto settings = processor_.getExtendedSettings();

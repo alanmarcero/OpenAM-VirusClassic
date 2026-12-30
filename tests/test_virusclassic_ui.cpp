@@ -396,14 +396,19 @@ void testContextMenuAndGestures() {
 void testParamLockingSysexAndStateRoundTrip() {
     OpenAMVirusClassicProcessor p1;
     p1.prepareToPlay(48000.0, 128);
-    check(p1.isUsingBundledRom(), "Boots out of the box with bundled OS 4.90 ROM");
+    const bool hasRom = p1.hasLoadedRom();
     check(p1.patchManager().banks().size() >= 11, "Patch manager exposes bundled Alan M banks + Banks A-H + Multi");
 
-    // Count total bundled presets (128 + 63 Alan M + 8*128 Singles + 128 Multis = 1,343)
+    // Count total presets (191 Alan M without ROM, or 191 + 1,024 Singles + 128 Multis = 1,343 with ROM)
     int totalPresets = 0;
     for (const auto& b : p1.patchManager().banks())
         totalPresets += static_cast<int>(b.patches.size());
-    check(totalPresets == 1343, "191 Alan M + 1,024 Singles + 128 Multis = 1,343 presets loaded");
+    if (hasRom)
+        check(totalPresets == 1343, "191 Alan M + 1,024 Singles + 128 Multis = 1,343 presets loaded");
+    if (!hasRom) {
+        check(totalPresets == 191 && p1.getCurrentPatchLabel() == "[NO ROM] Click LOAD ROM",
+              "Zero-ROM startup exposes 191 Alan M presets and prompts to load ROM");
+    }
 
     // Lock cutoff1 at 33 and assign CC 74
     auto* cutoff1 = p1.apvts().getParameter("cutoff1");
@@ -510,46 +515,51 @@ void testParamLockingSysexAndStateRoundTrip() {
           "Existing prevLock value on resonance1 preserved on recall");
     check(p2.getCurrentProgram() == 5, "Program index restored");
 
-    // Runtime custom ROM override (.bin) and restore bundled ROM
-    virusclassic::VirusClassicRomImage bundled;
-    check(virusclassic::VirusClassicRomLoader::loadBundledRom(bundled), "loadBundledRom succeeds");
-    const juce::File tmpBin = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                                  .getChildFile("openam_vc_test_rom.bin");
-    tmpBin.deleteFile();
-    {
-        auto fos = tmpBin.createOutputStream();
-        if (fos != nullptr)
-            fos->write(bundled.flash.data(), bundled.flash.size());
-    }
-    check(p2.loadRomFromFile(tmpBin), "Runtime custom .bin ROM loads and boots");
-    check(!p2.isUsingBundledRom(), "isUsingBundledRom is false after override");
-    check(p2.restoreBundledRom(), "restoreBundledRom restores bundled firmware");
-    check(p2.isUsingBundledRom(), "isUsingBundledRom is true after restore");
-    tmpBin.deleteFile();
+    // Runtime custom ROM override (.bin) and OS 4.90 hardware bank ranges (only when a user ROM is available)
+    if (hasRom) {
+        const std::string romPath = virusclassic::VirusClassicRomLoader::findDefaultRomPath();
+        if (!romPath.empty()) {
+            virusclassic::VirusClassicRomImage romImg;
+            check(virusclassic::VirusClassicRomLoader::loadFromFile(romPath, romImg) && romImg.valid,
+                  "External Virus Classic ROM loads cleanly for .bin round-trip");
+            const juce::File tmpBin = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                          .getChildFile("openam_vc_test_rom.bin");
+            tmpBin.deleteFile();
+            {
+                auto fos = tmpBin.createOutputStream();
+                if (fos != nullptr)
+                    fos->write(romImg.flash.data(), romImg.flash.size());
+            }
+            check(p2.loadRomFromFile(tmpBin) && p2.hasLoadedRom(), "Runtime custom .bin ROM loads and boots");
+            tmpBin.deleteFile();
+        }
 
-    // OS 4.90 ranges survive export and host state: F025 arp pattern 33, C000 arp clock 17, C033 input select 4.
-    OpenAMVirusClassicProcessor p3;
-    std::array<uint8_t, 256> wide{};
-    p3.selectBankAndProgram(5, 25, false);
-    p3.exportSingleDumpBytes(wide);
-    check(wide[128 + 2] == 33u, "F025 export keeps arp pattern 33");
-    p3.selectBankAndProgram(2, 0, false);
-    p3.exportSingleDumpBytes(wide);
-    check(wide[128 + 17] == 17u, "C000 export keeps arp clock 17 (1/1)");
-    p3.selectBankAndProgram(2, 33, false);
-    p3.exportSingleDumpBytes(wide);
-    check(wide[102] == 4u, "C033 export keeps input select 4");
-    juce::MemoryBlock wideState;
-    p3.getStateInformation(wideState);
-    OpenAMVirusClassicProcessor p4;
-    p4.setStateInformation(wideState.getData(), static_cast<int>(wideState.getSize()));
-    p4.exportSingleDumpBytes(wide);
-    check(wide[102] == 4u, "C033 input select 4 survives a host state round trip");
+        // OS 4.90 ranges survive export and host state: F025 arp pattern 33, C000 arp clock 17, C033 input select 4.
+        OpenAMVirusClassicProcessor p3;
+        std::array<uint8_t, 256> wide{};
+        p3.selectBankAndProgram(5, 25, false);
+        p3.exportSingleDumpBytes(wide);
+        check(wide[128 + 2] == 33u, "F025 export keeps arp pattern 33");
+        p3.selectBankAndProgram(2, 0, false);
+        p3.exportSingleDumpBytes(wide);
+        check(wide[128 + 17] == 17u, "C000 export keeps arp clock 17 (1/1)");
+        p3.selectBankAndProgram(2, 33, false);
+        p3.exportSingleDumpBytes(wide);
+        check(wide[102] == 4u, "C033 export keeps input select 4");
+        juce::MemoryBlock wideState;
+        p3.getStateInformation(wideState);
+        OpenAMVirusClassicProcessor p4;
+        p4.setStateInformation(wideState.getData(), static_cast<int>(wideState.getSize()));
+        p4.exportSingleDumpBytes(wide);
+        check(wide[102] == 4u, "C033 input select 4 survives a host state round trip");
+    }
 }
 
 void testMultiPartMixerAddressesParts() {
     // Factory multi 0 puts Part 11 on MIDI channel 14, so a CC on channel 11 reaches no part.
     OpenAMVirusClassicProcessor mp;
+    if (!mp.hasLoadedRom())
+        return;
     mp.prepareToPlay(48000.0, 512);
     mp.selectBankAndProgram(8, 0, false);
     mp.forceRenderBoardMs(800);
@@ -674,87 +684,90 @@ void testOs490ParamsDeepEditAndUserBanks() {
     check(juce::roundToInt(proc.apvts().getRawParameterValue("cutoff1")->load()) == 42,
           "mutatePatch preserves locked cutoff1");
 
-    // captureCurrentEditBuffer reads live Single edit buffer (sysRam[0..255]) first, not stale ROM preset slot.
-    proc.selectBankAndProgram(0, 0, false);
-    pumpBlock(proc);
-    proc.forceRenderBoardMs(80);
-    std::array<uint8_t, 256> ebBefore{};
-    proc.captureCurrentEditBufferForTest(ebBefore.data());
-    const uint8_t targetNoiseColor = (ebBefore[39] == 101u) ? 55u : 101u;
-    juce::MidiBuffer editMidi;
-    editMidi.addEvent(juce::MidiMessage::controllerEvent(1, 39, targetNoiseColor), 0); // PageA #39 Noise Color
-    pumpBlock(proc, &editMidi);
-    proc.forceRenderBoardMs(80);
-    std::array<uint8_t, 256> ebAfter{};
-    proc.captureCurrentEditBufferForTest(ebAfter.data());
-    check(ebAfter[39] == targetNoiseColor, "captureCurrentEditBuffer reads live edit buffer first");
-
-    // >= 24 locked parameters finish pendingReassertLocks_ across consecutive audio blocks (no infinite loop).
-    const auto& specs = virusclassic::paramSpecs();
-    int lockedCount = 0;
-    for (const auto& s : specs) {
-        if (s.page != virusclassic::ParamPage::PageA || virusclassic::isSharedReverbParam(s) ||
-            virusclassic::isSharedDelayParam(s))
-            continue;
-        proc.midiCc().setLocked(s.id, true);
-        if (++lockedCount >= 30)
-            break;
-    }
-    proc.selectBankAndProgram(0, 1, true);
-    pumpBlock(proc);
-    const bool stillPendingAfter1 = proc.hasPendingLockReassertForTest();
-    for (int i = 0; i < 4; ++i)
+    const bool hasRom = proc.hasLoadedRom();
+    if (hasRom) {
+        // captureCurrentEditBuffer reads live Single edit buffer (sysRam[0..255]) first, not stale ROM preset slot.
+        proc.selectBankAndProgram(0, 0, false);
         pumpBlock(proc);
-    check(lockedCount == 30 && stillPendingAfter1 && !proc.hasPendingLockReassertForTest(),
-          "30 locked parameters finish pendingReassertLocks_ across audio blocks");
+        proc.forceRenderBoardMs(80);
+        std::array<uint8_t, 256> ebBefore{};
+        proc.captureCurrentEditBufferForTest(ebBefore.data());
+        const uint8_t targetNoiseColor = (ebBefore[39] == 101u) ? 55u : 101u;
+        juce::MidiBuffer editMidi;
+        editMidi.addEvent(juce::MidiMessage::controllerEvent(1, 39, targetNoiseColor), 0); // PageA #39 Noise Color
+        pumpBlock(proc, &editMidi);
+        proc.forceRenderBoardMs(80);
+        std::array<uint8_t, 256> ebAfter{};
+        proc.captureCurrentEditBufferForTest(ebAfter.data());
+        check(ebAfter[39] == targetNoiseColor, "captureCurrentEditBuffer reads live edit buffer first");
 
-    // Live OS 4.90 Multi selection with default MultiPrgChg=0 (sysRam[0x2456])
-    {
-        auto renderAudioMs = [&](OpenAMVirusClassicProcessor& p, int totalMs) {
-            const int blocks = std::max(1, (totalMs * 48) / 512 + 1);
-            juce::AudioBuffer<float> buf(2, 512);
-            juce::MidiBuffer m;
-            for (int i = 0; i < blocks; ++i) {
-                buf.clear();
-                m.clear();
-                p.processBlock(buf, m);
-            }
-        };
-        OpenAMVirusClassicProcessor mp;
-        mp.prepareToPlay(48000.0, 512);
-        auto st = mp.getExtendedSettings();
-        st.rt.midiOutEnabled = false;
-        mp.applyExtendedSettings(st);
-        check(mp.readSysRamByteForTest(0x2456u) == 0u,
-              "OS 4.90 defaults sysRam[0x2456] (PageC #86 MultiPrgChg) to 0");
-        mp.selectBankAndProgram(8, 1, false);
-        renderAudioMs(mp, 600);
-        const auto m1Snap = mp.captureUiSnapshot(true);
-        check(mp.readSysRamByteForTest(0x7F02u) == 2u && mp.readSysRamByteForTest(0x7F2Du) == 1u &&
-                  mp.readSysRamByteForTest(0x2456u) == 0u &&
-                  juce::String(m1Snap.lcdLine0).contains("M1"),
-              "selectBankAndProgram(8, 1) from Single switches to M1 and restores sysRam[0x2456] to 0");
-        juce::MidiBuffer extPc;
-        extPc.addEvent(juce::MidiMessage::programChange(1, 2), 0);
-        juce::AudioBuffer<float> pcBuf(2, 512);
-        pcBuf.clear();
-        mp.processBlock(pcBuf, extPc);
-        renderAudioMs(mp, 200);
-        check(mp.readSysRamByteForTest(0x7F2Du) == 1u && mp.readSysRamByteForTest(0x2456u) == 0u &&
-                  mp.getCurrentProgram() == 1,
-              "External MIDI PC respects restored MultiPrgChg=0 and leaves Multi at M1");
-        mp.selectBankAndProgram(8, 3, false);
-        mp.selectBankAndProgram(8, 5, false);
-        mp.forceRenderBoardMs(350);
-        check(mp.readSysRamByteForTest(0x7F2Du) == 5u && mp.readSysRamByteForTest(0x2456u) == 0u,
-              "Already-in-Multi coalesced selectBankAndProgram(8, 5) switches to M5 and restores sysRam[0x2456] to 0");
-        // Verify aborting mid-flight back to Single still restores sysRam[0x2456] to 0
-        mp.selectBankAndProgram(8, 2, false);
-        mp.forceRenderBoardMs(15);
-        mp.selectBankAndProgram(0, 0, false);
-        mp.forceRenderBoardMs(300);
-        check(mp.readSysRamByteForTest(0x7F02u) == 0u && mp.readSysRamByteForTest(0x2456u) == 0u,
-              "Switching Multi->Single mid-toggle restores sysRam[0x2456] to 0");
+        // >= 24 locked parameters finish pendingReassertLocks_ across consecutive audio blocks (no infinite loop).
+        const auto& specs = virusclassic::paramSpecs();
+        int lockedCount = 0;
+        for (const auto& s : specs) {
+            if (s.page != virusclassic::ParamPage::PageA || virusclassic::isSharedReverbParam(s) ||
+                virusclassic::isSharedDelayParam(s))
+                continue;
+            proc.midiCc().setLocked(s.id, true);
+            if (++lockedCount >= 30)
+                break;
+        }
+        proc.selectBankAndProgram(0, 1, true);
+        pumpBlock(proc);
+        const bool stillPendingAfter1 = proc.hasPendingLockReassertForTest();
+        for (int i = 0; i < 4; ++i)
+            pumpBlock(proc);
+        check(lockedCount == 30 && stillPendingAfter1 && !proc.hasPendingLockReassertForTest(),
+              "30 locked parameters finish pendingReassertLocks_ across audio blocks");
+
+        // Live OS 4.90 Multi selection with default MultiPrgChg=0 (sysRam[0x2456])
+        {
+            auto renderAudioMs = [&](OpenAMVirusClassicProcessor& p, int totalMs) {
+                const int blocks = std::max(1, (totalMs * 48) / 512 + 1);
+                juce::AudioBuffer<float> buf(2, 512);
+                juce::MidiBuffer m;
+                for (int i = 0; i < blocks; ++i) {
+                    buf.clear();
+                    m.clear();
+                    p.processBlock(buf, m);
+                }
+            };
+            OpenAMVirusClassicProcessor mp;
+            mp.prepareToPlay(48000.0, 512);
+            auto st = mp.getExtendedSettings();
+            st.rt.midiOutEnabled = false;
+            mp.applyExtendedSettings(st);
+            check(mp.readSysRamByteForTest(0x2456u) == 0u,
+                  "OS 4.90 defaults sysRam[0x2456] (PageC #86 MultiPrgChg) to 0");
+            mp.selectBankAndProgram(8, 1, false);
+            renderAudioMs(mp, 600);
+            const auto m1Snap = mp.captureUiSnapshot(true);
+            check(mp.readSysRamByteForTest(0x7F02u) == 2u && mp.readSysRamByteForTest(0x7F2Du) == 1u &&
+                      mp.readSysRamByteForTest(0x2456u) == 0u &&
+                      juce::String(m1Snap.lcdLine0).contains("M1"),
+                  "selectBankAndProgram(8, 1) from Single switches to M1 and restores sysRam[0x2456] to 0");
+            juce::MidiBuffer extPc;
+            extPc.addEvent(juce::MidiMessage::programChange(1, 2), 0);
+            juce::AudioBuffer<float> pcBuf(2, 512);
+            pcBuf.clear();
+            mp.processBlock(pcBuf, extPc);
+            renderAudioMs(mp, 200);
+            check(mp.readSysRamByteForTest(0x7F2Du) == 1u && mp.readSysRamByteForTest(0x2456u) == 0u &&
+                      mp.getCurrentProgram() == 1,
+                  "External MIDI PC respects restored MultiPrgChg=0 and leaves Multi at M1");
+            mp.selectBankAndProgram(8, 3, false);
+            mp.selectBankAndProgram(8, 5, false);
+            mp.forceRenderBoardMs(350);
+            check(mp.readSysRamByteForTest(0x7F2Du) == 5u && mp.readSysRamByteForTest(0x2456u) == 0u,
+                  "Already-in-Multi coalesced selectBankAndProgram(8, 5) switches to M5 and restores sysRam[0x2456] to 0");
+            // Verify aborting mid-flight back to Single still restores sysRam[0x2456] to 0
+            mp.selectBankAndProgram(8, 2, false);
+            mp.forceRenderBoardMs(15);
+            mp.selectBankAndProgram(0, 0, false);
+            mp.forceRenderBoardMs(300);
+            check(mp.readSysRamByteForTest(0x7F02u) == 0u && mp.readSysRamByteForTest(0x2456u) == 0u,
+                  "Switching Multi->Single mid-toggle restores sysRam[0x2456] to 0");
+        }
     }
 
     // Multi-mode switching (bank 8 <-> bank 0)
@@ -866,7 +879,7 @@ void testOs490ParamsDeepEditAndUserBanks() {
     }
 
     // Smooth release tail across 10 ms windows with 6-voice AnalogUnisonEnsemble active
-    {
+    if (hasRom) {
         OpenAMVirusClassicProcessor relProc;
         relProc.setPlayConfigDetails(0, 2, 48000.0, 480);
         relProc.prepareToPlay(48000.0, 480);
@@ -958,27 +971,30 @@ void testReviewFixups() {
     check(allZero, "mixMetronomeIfEnabled leaves audio untouched outside standalone");
 
     // nrpnEnabled=false gates Virus SysEx parameter changes but passes Page A CC 38/98/99.
-    auto settings = proc.getExtendedSettings();
-    settings.rt.nrpnEnabled = false;
-    proc.applyExtendedSettings(settings);
-    std::array<uint8_t, 256> eb0{};
-    proc.captureCurrentEditBufferForTest(eb0.data());
-    const uint8_t targetNoise = (eb0[39] == 77u) ? 33u : 77u;
-    const uint8_t targetRing = (eb0[38] == 88u) ? 22u : 88u;
-    const uint8_t targetDetune = (eb0[98] == 66u) ? 14u : 66u;
-    uint8_t syx[11]{};
-    const int syxLen = virusclassic::buildParamChangeSysex(virusclassic::ParamPage::PageA, 0x40u, 39u, targetNoise, syx);
-    juce::MidiBuffer midi;
-    midi.addEvent(syx, syxLen, 0);
-    midi.addEvent(juce::MidiMessage::controllerEvent(1, 38, targetRing), 1);
-    midi.addEvent(juce::MidiMessage::controllerEvent(1, 98, targetDetune), 2);
-    pumpBlock(proc, &midi);
-    proc.forceRenderBoardMs(80);
-    std::array<uint8_t, 256> eb1{};
-    proc.captureCurrentEditBufferForTest(eb1.data());
-    check(eb1[39] == eb0[39], "nrpnEnabled=false blocks Virus SysEx param change");
-    check(eb1[38] == targetRing && eb1[98] == targetDetune,
-          "nrpnEnabled=false preserves live Page A CC 38 (RingMod) and CC 98 (Unison Detune)");
+    const bool hasRom = proc.hasLoadedRom();
+    if (hasRom) {
+        auto settings = proc.getExtendedSettings();
+        settings.rt.nrpnEnabled = false;
+        proc.applyExtendedSettings(settings);
+        std::array<uint8_t, 256> eb0{};
+        proc.captureCurrentEditBufferForTest(eb0.data());
+        const uint8_t targetNoise = (eb0[39] == 77u) ? 33u : 77u;
+        const uint8_t targetRing = (eb0[38] == 88u) ? 22u : 88u;
+        const uint8_t targetDetune = (eb0[98] == 66u) ? 14u : 66u;
+        uint8_t syx[11]{};
+        const int syxLen = virusclassic::buildParamChangeSysex(virusclassic::ParamPage::PageA, 0x40u, 39u, targetNoise, syx);
+        juce::MidiBuffer midi;
+        midi.addEvent(syx, syxLen, 0);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 38, targetRing), 1);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 98, targetDetune), 2);
+        pumpBlock(proc, &midi);
+        proc.forceRenderBoardMs(80);
+        std::array<uint8_t, 256> eb1{};
+        proc.captureCurrentEditBufferForTest(eb1.data());
+        check(eb1[39] == eb0[39], "nrpnEnabled=false blocks Virus SysEx param change");
+        check(eb1[38] == targetRing && eb1[98] == targetDetune,
+              "nrpnEnabled=false preserves live Page A CC 38 (RingMod) and CC 98 (Unison Detune)");
+    }
 
     // patchLabelSeq_ increments on user save, same-slot MIDI PC, revert, and undo.
     const uint64_t lbl0 = proc.getPatchLabelSeq();
@@ -1040,7 +1056,7 @@ void testReviewFixups() {
     tmpSyx.deleteFile();
     pumpBlock(proc);
 
-    // Relative customRomPath in state XML is ignored safely without asserting or dropping bundled ROM.
+    // Relative customRomPath in state XML is ignored safely without asserting or altering ROM state.
     juce::MemoryBlock stateMb;
     proc.getStateInformation(stateMb);
     std::unique_ptr<juce::XmlElement> xml(juce::AudioProcessor::getXmlFromBinary(stateMb.getData(),
@@ -1051,7 +1067,7 @@ void testReviewFixups() {
         juce::MemoryBlock patched;
         juce::AudioProcessor::copyXmlToBinary(*xml, patched);
         proc.setStateInformation(patched.getData(), static_cast<int>(patched.getSize()));
-        check(proc.isUsingBundledRom(), "Relative customRomPath in state is ignored");
+        check(proc.hasLoadedRom() == hasRom, "Relative customRomPath in state is ignored");
     }
 
     // Settings dialog enables Open User Banks Folder and Rescan .syx Banks callbacks.
@@ -1130,71 +1146,75 @@ void testReviewFixups() {
 
     proc.selectBankAndProgram(0, 0, false);
     const auto bankAZip = tmpDir.getChildFile("bankA.zip");
-    juce::MemoryBlock bankABytes;
-    const bool okA = proc.exportPatchPackZip(bankAZip) &&
-                     readSingleZipEntry(bankAZip, "OpenAM-VirusClassic-BankA.syx", bankABytes);
-    const auto parsedA = okA
-        ? virusclassic::parseSingleDumpsWithAddressFromSysex(
-              static_cast<const uint8_t*>(bankABytes.getData()), bankABytes.getSize())
-        : std::vector<virusclassic::ParsedSingleDump>{};
-    check(okA && parsedA.size() == 128u && parsedA[0].bank == 1u && parsedA[0].program == 0u &&
-              parsedA[127].bank == 1u && parsedA[127].program == 127u &&
-              virusclassic::extractSingleName(parsedA[0].data.data()) == "BA Air4Lfe",
-          "exportPatchPackZip exports 128 valid Single dumps for Bank A");
+    if (hasRom) {
+        juce::MemoryBlock bankABytes;
+        const bool okA = proc.exportPatchPackZip(bankAZip) &&
+                         readSingleZipEntry(bankAZip, "OpenAM-VirusClassic-BankA.syx", bankABytes);
+        const auto parsedA = okA
+            ? virusclassic::parseSingleDumpsWithAddressFromSysex(
+                  static_cast<const uint8_t*>(bankABytes.getData()), bankABytes.getSize())
+            : std::vector<virusclassic::ParsedSingleDump>{};
+        check(okA && parsedA.size() == 128u && parsedA[0].bank == 1u && parsedA[0].program == 0u &&
+                  parsedA[127].bank == 1u && parsedA[127].program == 127u &&
+                  virusclassic::extractSingleName(parsedA[0].data.data()) == "BA Air4Lfe",
+              "exportPatchPackZip exports 128 valid Single dumps for Bank A");
 
-    proc.selectBankAndProgram(1, 0, false);
-    const auto bankBZip = tmpDir.getChildFile("bankB.zip");
-    juce::MemoryBlock bankBBytes;
-    const bool okB = proc.exportPatchPackZip(bankBZip) &&
-                     readSingleZipEntry(bankBZip, "OpenAM-VirusClassic-BankB.syx", bankBBytes);
-    const auto parsedB = okB
-        ? virusclassic::parseSingleDumpsWithAddressFromSysex(
-              static_cast<const uint8_t*>(bankBBytes.getData()), bankBBytes.getSize())
-        : std::vector<virusclassic::ParsedSingleDump>{};
-    check(okB && parsedB.size() == 128u && parsedB[0].bank == 2u && parsedB[127].bank == 2u,
-          "exportPatchPackZip exports 128 valid Single dumps for RAM Bank B");
+        proc.selectBankAndProgram(1, 0, false);
+        const auto bankBZip = tmpDir.getChildFile("bankB.zip");
+        juce::MemoryBlock bankBBytes;
+        const bool okB = proc.exportPatchPackZip(bankBZip) &&
+                         readSingleZipEntry(bankBZip, "OpenAM-VirusClassic-BankB.syx", bankBBytes);
+        const auto parsedB = okB
+            ? virusclassic::parseSingleDumpsWithAddressFromSysex(
+                  static_cast<const uint8_t*>(bankBBytes.getData()), bankBBytes.getSize())
+            : std::vector<virusclassic::ParsedSingleDump>{};
+        check(okB && parsedB.size() == 128u && parsedB[0].bank == 2u && parsedB[127].bank == 2u,
+              "exportPatchPackZip exports 128 valid Single dumps for RAM Bank B");
 
-    proc.selectBankAndProgram(2, 0, false);
-    const auto bankCZip = tmpDir.getChildFile("bankC.zip");
-    juce::MemoryBlock bankCBytes;
-    const bool okC = proc.exportPatchPackZip(bankCZip) &&
-                     readSingleZipEntry(bankCZip, "OpenAM-VirusClassic-BankC.syx", bankCBytes);
-    const auto parsedC = okC
-        ? virusclassic::parseSingleDumpsWithAddressFromSysex(
-              static_cast<const uint8_t*>(bankCBytes.getData()), bankCBytes.getSize())
-        : std::vector<virusclassic::ParsedSingleDump>{};
-    check(okC && parsedC.size() == 128u && parsedC[0].bank == 3u && parsedC[127].bank == 3u &&
-              virusclassic::extractSingleName(parsedC[0].data.data()) == "AutoBendBC",
-          "exportPatchPackZip exports 128 valid Single dumps for ROM Bank C");
+        proc.selectBankAndProgram(2, 0, false);
+        const auto bankCZip = tmpDir.getChildFile("bankC.zip");
+        juce::MemoryBlock bankCBytes;
+        const bool okC = proc.exportPatchPackZip(bankCZip) &&
+                         readSingleZipEntry(bankCZip, "OpenAM-VirusClassic-BankC.syx", bankCBytes);
+        const auto parsedC = okC
+            ? virusclassic::parseSingleDumpsWithAddressFromSysex(
+                  static_cast<const uint8_t*>(bankCBytes.getData()), bankCBytes.getSize())
+            : std::vector<virusclassic::ParsedSingleDump>{};
+        check(okC && parsedC.size() == 128u && parsedC[0].bank == 3u && parsedC[127].bank == 3u &&
+                  virusclassic::extractSingleName(parsedC[0].data.data()) == "AutoBendBC",
+              "exportPatchPackZip exports 128 valid Single dumps for ROM Bank C");
 
-    proc.selectBankAndProgram(8, 0, false);
-    const auto multiZip = tmpDir.getChildFile("multi.zip");
-    juce::MemoryBlock multiBytes;
-    const bool okM = proc.exportPatchPackZip(multiZip) &&
-                     readSingleZipEntry(multiZip, "OpenAM-VirusClassic-MultiBank.syx", multiBytes);
-    bool allMultiFramesValid = okM;
-    bool allMultiRefsRomC = okM;
-    if (okM) {
-        const auto* raw = static_cast<const uint8_t*>(multiBytes.getData());
-        for (int p = 0; p < 128; ++p) {
-            const uint8_t* f = raw + static_cast<size_t>(p) * 267u;
-            const bool frameOk = f[0] == 0xF0u && f[1] == 0x00u && f[2] == 0x20u &&
-                                 f[3] == 0x33u && f[4] == 0x01u && f[5] == 0x10u &&
-                                 f[6] == 0x11u && f[7] == 0x01u && f[8] == static_cast<uint8_t>(p) &&
-                                 f[265] == virusclassic::computeSingleDumpChecksum(f) && f[266] == 0xF7u;
-            if (!frameOk) {
-                allMultiFramesValid = false;
-                break;
-            }
-            for (size_t part = 0; part < 16u; ++part) {
-                if (f[9u + 32u + part] != 2u)
-                    allMultiRefsRomC = false;
+        proc.selectBankAndProgram(8, 0, false);
+        const auto multiZip = tmpDir.getChildFile("multi.zip");
+        juce::MemoryBlock multiBytes;
+        const bool okM = proc.exportPatchPackZip(multiZip) &&
+                         readSingleZipEntry(multiZip, "OpenAM-VirusClassic-MultiBank.syx", multiBytes);
+        bool allMultiFramesValid = okM;
+        bool allMultiRefsRomC = okM;
+        if (okM) {
+            const auto* raw = static_cast<const uint8_t*>(multiBytes.getData());
+            for (int p = 0; p < 128; ++p) {
+                const uint8_t* f = raw + static_cast<size_t>(p) * 267u;
+                const bool frameOk = f[0] == 0xF0u && f[1] == 0x00u && f[2] == 0x20u &&
+                                     f[3] == 0x33u && f[4] == 0x01u && f[5] == 0x10u &&
+                                     f[6] == 0x11u && f[7] == 0x01u && f[8] == static_cast<uint8_t>(p) &&
+                                     f[265] == virusclassic::computeSingleDumpChecksum(f) && f[266] == 0xF7u;
+                if (!frameOk) {
+                    allMultiFramesValid = false;
+                    break;
+                }
+                for (size_t part = 0; part < 16u; ++part) {
+                    if (f[9u + 32u + part] != 2u)
+                        allMultiRefsRomC = false;
+                }
             }
         }
+        check(allMultiFramesValid && allMultiRefsRomC &&
+                  virusclassic::extractMultiName(static_cast<const uint8_t*>(multiBytes.getData()) + 9u) == "Sequencer",
+              "exportPatchPackZip exports 128 valid Multi dumps (cmd 0x11) remapped to ROM Bank C");
     }
-    check(allMultiFramesValid && allMultiRefsRomC &&
-              virusclassic::extractMultiName(static_cast<const uint8_t*>(multiBytes.getData()) + 9u) == "Sequencer",
-          "exportPatchPackZip exports 128 valid Multi dumps (cmd 0x11) remapped to ROM Bank C");
+    if (!hasRom)
+        check(!proc.exportPatchPackZip(bankAZip), "exportPatchPackZip rejects hardware bank export without ROM");
 
     check(!proc.exportPatchPackZip(juce::File()), "exportPatchPackZip rejects empty file");
     check(!proc.exportPatchPackZip(tmpDir), "exportPatchPackZip rejects directory target");
@@ -1346,40 +1366,19 @@ void testBundledPresetBanks() {
 
     OpenAMVirusClassicProcessor proc;
     proc.prepareToPlay(48000.0, 128);
-    check(proc.getCurrentPatchLabel() == "[A000] BA Air4Lfe" && proc.getCurrentProgram() == 0,
-          "Cold-boot opens on A000 BA Air4Lfe with RAM Bank A seeded");
-    std::array<uint8_t, 256> bootEb{};
-    proc.captureCurrentEditBufferForTest(bootEb.data());
-    const auto bootSnap = proc.captureUiSnapshot(true);
-    // OS 4.90 clears reserved/controller bytes 1..4 when loading a Single from RAM into the edit buffer.
-    check(!dumpsA.empty() && bootEb[0] == dumpsA[0].data[0] &&
-              std::memcmp(bootEb.data() + 5u, dumpsA[0].data.data() + 5u, 251u) == 0 &&
-              (juce::String(bootSnap.lcdLine0).contains("BA Air4Lfe") ||
-               juce::String(bootSnap.lcdLine1).contains("BA Air4Lfe")),
-          "Cold-boot live edit buffer and LCD match A000 BA Air4Lfe");
-
+    const bool hasRom = proc.hasLoadedRom();
     const auto banks = proc.patchManager().banks();
     const bool featuredOk = banks.size() >= 11u &&
                             banks[0].name == "Alan M Bank A" && banks[0].readOnly &&
                             banks[0].kind == suite::BankKind::Factory && banks[0].patches.size() == 128u &&
                             banks[1].name == "Alan M: Virus TI Classic" && banks[1].readOnly &&
-                            banks[1].kind == suite::BankKind::Factory && banks[1].patches.size() == 63u &&
-                            banks[2].patches.size() == 128u && banks[3].patches.size() == 128u;
+                            banks[1].kind == suite::BankKind::Factory && banks[1].patches.size() == 63u;
     check(featuredOk, "Both bundled Alan M banks are read-only and featured at top of Patch Browser");
     if (!featuredOk || dumpsA.empty() || dumpsTi.empty())
         return;
     check(std::memcmp(dumpsA[18].data.data() + 240, "LD Accent ", 10) == 0 &&
               std::memcmp(dumpsTi[24].data.data() + 240, "LD Accent ", 10) == 0,
           "Bundled lead A018 / TI 024 is named LD Accent");
-
-    check(banks[0].patches[0].name == "000 BA Air4Lfe" && banks[0].patches[0].nativeCategory == "Bass" &&
-              banks[1].patches[62].name == "062 PLK Trumpt" && banks[1].patches[62].nativeCategory == "Pluck" &&
-              banks[2].patches[0].contentHash == banks[0].patches[0].contentHash &&
-              banks[3].patches[0].name == "B000 AndromdaHS" &&
-              banks[4].id == "Bank C (ROM)" && banks[4].patches.size() == 128u &&
-              banks[4].patches[0].name == "C000 AutoBendBC" &&
-              banks[4].patches[127].name == "C127 - START -",
-          "Bundled banks seed RAM A while keeping RAM B and ROM Bank C (C000 AutoBendBC) intact");
 
     for (size_t i = 0; i < 2u; ++i) {
         const auto& id = banks[i].id;
@@ -1389,6 +1388,35 @@ void testBundledPresetBanks() {
                   !proc.saveCurrentPatchToUserBank("Injected", "Bass", id),
               "Bundled bank rejects rename, duplicate, delete, and user save");
     }
+
+    if (!hasRom) {
+        check(!proc.loadPatchRecord(banks[0].patches[0]) &&
+                  proc.getStatusToast() == "Load a valid Virus Classic ROM first",
+              "loadPatchRecord on bundled Alan M bank prompts for ROM when unloaded");
+        return;
+    }
+
+    check(proc.getCurrentPatchLabel() == "[A000] BA Air4Lfe" && proc.getCurrentProgram() == 0,
+          "Cold-boot opens on A000 BA Air4Lfe with RAM Bank A seeded");
+    std::array<uint8_t, 256> bootEb{};
+    proc.captureCurrentEditBufferForTest(bootEb.data());
+    const auto bootSnap = proc.captureUiSnapshot(true);
+    // OS 4.90 clears reserved/controller bytes 1..4 when loading a Single from RAM into the edit buffer.
+    check(bootEb[0] == dumpsA[0].data[0] &&
+              std::memcmp(bootEb.data() + 5u, dumpsA[0].data.data() + 5u, 251u) == 0 &&
+              (juce::String(bootSnap.lcdLine0).contains("BA Air4Lfe") ||
+               juce::String(bootSnap.lcdLine1).contains("BA Air4Lfe")),
+          "Cold-boot live edit buffer and LCD match A000 BA Air4Lfe");
+
+    check(banks[0].patches[0].name == "000 BA Air4Lfe" && banks[0].patches[0].nativeCategory == "Bass" &&
+              banks[1].patches[62].name == "062 PLK Trumpt" && banks[1].patches[62].nativeCategory == "Pluck" &&
+              banks[2].patches.size() == 128u && banks[3].patches.size() == 128u &&
+              banks[2].patches[0].contentHash == banks[0].patches[0].contentHash &&
+              banks[3].patches[0].name == "B000 AndromdaHS" &&
+              banks[4].id == "Bank C (ROM)" && banks[4].patches.size() == 128u &&
+              banks[4].patches[0].name == "C000 AutoBendBC" &&
+              banks[4].patches[127].name == "C127 - START -",
+          "Bundled banks seed RAM A while keeping RAM B and ROM Bank C (C000 AutoBendBC) intact");
 
     const uint64_t ramA0Hash = banks[2].patches[0].contentHash;
     const uint64_t ramB0Hash = banks[3].patches[0].contentHash;
@@ -1463,8 +1491,6 @@ void testBundledPresetBanks() {
               restored.getCurrentPatchLabel() == savedLabel &&
               ("[C005] " + virusclassic::extractSingleName(restoredEb.data())) == savedLabel,
           "setStateInformation() cleanly overrides cold-boot default with saved state");
-    check(nav.restoreBundledRom() && nav.getCurrentPatchLabel() == "[A000] AutoBendBC",
-          "restoreBundledRom() resets RAM Bank A to factory AutoBendBC");
 }
 
 void testLookaheadAuxPdcAndResetRace() {
@@ -1510,105 +1536,107 @@ void testLookaheadAuxPdcAndResetRace() {
     setMode(suite::SafetyLimiter::Mode::Off, false);
     check(proc.getLatencySamples() == 0, "Off mode reports 0 samples latency");
 
-    {
-        juce::MidiBuffer initMidi;
-        initMidi.addEvent(juce::MidiMessage::controllerEvent(1, 0x20, 0x02), 0);
-        initMidi.addEvent(juce::MidiMessage::programChange(1, 127), 0); // ROM C127 - START -
-        sendMidi(initMidi, 36);
+    if (proc.hasLoadedRom()) {
+        {
+            juce::MidiBuffer initMidi;
+            initMidi.addEvent(juce::MidiMessage::controllerEvent(1, 0x20, 0x02), 0);
+            initMidi.addEvent(juce::MidiMessage::programChange(1, 127), 0); // ROM C127 - START -
+            sendMidi(initMidi, 36);
 
-        juce::MidiBuffer dryMidi;
-        const int dryPairs[][2] = {
-            { 112, 0 }, { 113, 0 }, { 33, 0 }, { 34, 0 }, { 105, 0 },
-            { 40, 127 }, { 10, 64 }, { 101, 3 }, { 102, 1 }
+            juce::MidiBuffer dryMidi;
+            const int dryPairs[][2] = {
+                { 112, 0 }, { 113, 0 }, { 33, 0 }, { 34, 0 }, { 105, 0 },
+                { 40, 127 }, { 10, 64 }, { 101, 3 }, { 102, 1 }
+            };
+            for (const auto& kv : dryPairs)
+                dryMidi.addEvent(juce::MidiMessage::controllerEvent(1, kv[0], kv[1]), 0);
+            sendMidi(dryMidi, 24);
+        }
+        sendSyx(0x71u, 0x40u, 58u, 127u, 8); // SecondOut Balance = 127
+
+        auto measureImpulseOffset = [&](uint8_t outSel, int chOffset, suite::SafetyLimiter::Mode mode) {
+            setMode(mode, false);
+            sendSyx(0x72u, 0x00u, 45u, outSel, 8);
+            proc.reset();
+            juce::AudioBuffer<float> buf(6, 512);
+            buf.clear();
+            buf.setSample(0, 0, 0.5f);
+            buf.setSample(1, 0, 0.5f);
+            juce::MidiBuffer m;
+            proc.processBlock(buf, m);
+            int bestIdx = -1;
+            float bestAbs = 0.0f;
+            for (int i = 0; i < buf.getNumSamples(); ++i) {
+                const float v = std::abs(buf.getSample(chOffset, i));
+                if (v > bestAbs) {
+                    bestAbs = v;
+                    bestIdx = i;
+                }
+            }
+            return std::pair<int, float>{ bestIdx, bestAbs };
         };
-        for (const auto& kv : dryPairs)
-            dryMidi.addEvent(juce::MidiMessage::controllerEvent(1, kv[0], kv[1]), 0);
-        sendMidi(dryMidi, 24);
-    }
-    sendSyx(0x71u, 0x40u, 58u, 127u, 8); // SecondOut Balance = 127
 
-    auto measureImpulseOffset = [&](uint8_t outSel, int chOffset, suite::SafetyLimiter::Mode mode) {
-        setMode(mode, false);
-        sendSyx(0x72u, 0x00u, 45u, outSel, 8);
-        proc.reset();
-        juce::AudioBuffer<float> buf(6, 512);
-        buf.clear();
-        buf.setSample(0, 0, 0.5f);
-        buf.setSample(1, 0, 0.5f);
+        const auto [o1Off, o1OffPk] = measureImpulseOffset(0u, 0, suite::SafetyLimiter::Mode::Off);
+        const auto [o1Look, o1LookPk] = measureImpulseOffset(0u, 0, suite::SafetyLimiter::Mode::Lookahead);
+        const auto [o2Off, o2OffPk] = measureImpulseOffset(5u, 2, suite::SafetyLimiter::Mode::Off);
+        const auto [o2Look, o2LookPk] = measureImpulseOffset(5u, 2, suite::SafetyLimiter::Mode::Lookahead);
+        const auto [o3Off, o3OffPk] = measureImpulseOffset(8u, 4, suite::SafetyLimiter::Mode::Off);
+        const auto [o3Look, o3LookPk] = measureImpulseOffset(8u, 4, suite::SafetyLimiter::Mode::Lookahead);
+        std::printf("[INFO] PDC impulses: O1=%d(%.4f)->%d(%.4f) O2=%d(%.4f)->%d(%.4f) O3=%d(%.4f)->%d(%.4f)\n",
+                    o1Off, o1OffPk, o1Look, o1LookPk,
+                    o2Off, o2OffPk, o2Look, o2LookPk,
+                    o3Off, o3OffPk, o3Look, o3LookPk);
+        check(o1OffPk > 0.05f && o1LookPk > 0.05f && (o1Look - o1Off) == 64,
+              "OUT 1 Lookahead delays impulse by exactly 64 samples");
+        check(o2OffPk > 0.05f && o2LookPk > 0.05f && (o2Look - o2Off) == 64,
+              "OUT 2 Lookahead delays impulse by exactly 64 samples");
+        check(o3OffPk > 0.05f && o3LookPk > 0.05f && (o3Look - o3Off) == 64,
+              "OUT 3 Lookahead delays impulse by exactly 64 samples");
+
+        auto first64Silent = [&](const juce::AudioBuffer<float>& buf) {
+            for (int ch = 0; ch < 6; ++ch) {
+                for (int i = 0; i < 64; ++i) {
+                    if (std::abs(buf.getSample(ch, i)) > 1e-6f)
+                        return false;
+                }
+            }
+            return true;
+        };
+
+        // Populate OUT 2 ring, toggle Off -> Lookahead, verify zero stale audio in first 64 samples.
+        setMode(suite::SafetyLimiter::Mode::Lookahead, false);
+        sendSyx(0x72u, 0x00u, 45u, 5u, 6);
+        juce::AudioBuffer<float> io(6, 256);
         juce::MidiBuffer m;
-        proc.processBlock(buf, m);
-        int bestIdx = -1;
-        float bestAbs = 0.0f;
-        for (int i = 0; i < buf.getNumSamples(); ++i) {
-            const float v = std::abs(buf.getSample(chOffset, i));
-            if (v > bestAbs) {
-                bestAbs = v;
-                bestIdx = i;
-            }
+        for (int i = 0; i < 256; ++i) {
+            io.setSample(0, i, 0.5f);
+            io.setSample(1, i, 0.5f);
         }
-        return std::pair<int, float>{ bestIdx, bestAbs };
-    };
+        proc.processBlock(io, m);
+        setMode(suite::SafetyLimiter::Mode::Off, false);
+        io.clear();
+        m.clear();
+        proc.processBlock(io, m);
+        setMode(suite::SafetyLimiter::Mode::Lookahead, false);
+        io.clear();
+        m.clear();
+        proc.processBlock(io, m);
+        check(first64Silent(io), "Off -> Lookahead transition clears aux delay rings (0 stale samples)");
 
-    const auto [o1Off, o1OffPk] = measureImpulseOffset(0u, 0, suite::SafetyLimiter::Mode::Off);
-    const auto [o1Look, o1LookPk] = measureImpulseOffset(0u, 0, suite::SafetyLimiter::Mode::Lookahead);
-    const auto [o2Off, o2OffPk] = measureImpulseOffset(5u, 2, suite::SafetyLimiter::Mode::Off);
-    const auto [o2Look, o2LookPk] = measureImpulseOffset(5u, 2, suite::SafetyLimiter::Mode::Lookahead);
-    const auto [o3Off, o3OffPk] = measureImpulseOffset(8u, 4, suite::SafetyLimiter::Mode::Off);
-    const auto [o3Look, o3LookPk] = measureImpulseOffset(8u, 4, suite::SafetyLimiter::Mode::Lookahead);
-    std::printf("[INFO] PDC impulses: O1=%d(%.4f)->%d(%.4f) O2=%d(%.4f)->%d(%.4f) O3=%d(%.4f)->%d(%.4f)\n",
-                o1Off, o1OffPk, o1Look, o1LookPk,
-                o2Off, o2OffPk, o2Look, o2LookPk,
-                o3Off, o3OffPk, o3Look, o3LookPk);
-    check(o1OffPk > 0.05f && o1LookPk > 0.05f && (o1Look - o1Off) == 64,
-          "OUT 1 Lookahead delays impulse by exactly 64 samples");
-    check(o2OffPk > 0.05f && o2LookPk > 0.05f && (o2Look - o2Off) == 64,
-          "OUT 2 Lookahead delays impulse by exactly 64 samples");
-    check(o3OffPk > 0.05f && o3LookPk > 0.05f && (o3Look - o3Off) == 64,
-          "OUT 3 Lookahead delays impulse by exactly 64 samples");
-
-    auto first64Silent = [&](const juce::AudioBuffer<float>& buf) {
-        for (int ch = 0; ch < 6; ++ch) {
-            for (int i = 0; i < 64; ++i) {
-                if (std::abs(buf.getSample(ch, i)) > 1e-6f)
-                    return false;
-            }
+        // Populate OUT 3 ring, call reset(), verify first 64 samples are silent across OUT 1/2/3.
+        sendSyx(0x72u, 0x00u, 45u, 8u, 6);
+        for (int i = 0; i < 256; ++i) {
+            io.setSample(0, i, 0.5f);
+            io.setSample(1, i, 0.5f);
         }
-        return true;
-    };
-
-    // Populate OUT 2 ring, toggle Off -> Lookahead, verify zero stale audio in first 64 samples.
-    setMode(suite::SafetyLimiter::Mode::Lookahead, false);
-    sendSyx(0x72u, 0x00u, 45u, 5u, 6);
-    juce::AudioBuffer<float> io(6, 256);
-    juce::MidiBuffer m;
-    for (int i = 0; i < 256; ++i) {
-        io.setSample(0, i, 0.5f);
-        io.setSample(1, i, 0.5f);
+        m.clear();
+        proc.processBlock(io, m);
+        proc.reset();
+        io.clear();
+        m.clear();
+        proc.processBlock(io, m);
+        check(first64Silent(io), "reset() clears Lookahead limiter and aux delay rings cleanly");
     }
-    proc.processBlock(io, m);
-    setMode(suite::SafetyLimiter::Mode::Off, false);
-    io.clear();
-    m.clear();
-    proc.processBlock(io, m);
-    setMode(suite::SafetyLimiter::Mode::Lookahead, false);
-    io.clear();
-    m.clear();
-    proc.processBlock(io, m);
-    check(first64Silent(io), "Off -> Lookahead transition clears aux delay rings (0 stale samples)");
-
-    // Populate OUT 3 ring, call reset(), verify first 64 samples are silent across OUT 1/2/3.
-    sendSyx(0x72u, 0x00u, 45u, 8u, 6);
-    for (int i = 0; i < 256; ++i) {
-        io.setSample(0, i, 0.5f);
-        io.setSample(1, i, 0.5f);
-    }
-    m.clear();
-    proc.processBlock(io, m);
-    proc.reset();
-    io.clear();
-    m.clear();
-    proc.processBlock(io, m);
-    check(first64Silent(io), "reset() clears Lookahead limiter and aux delay rings cleanly");
 
     // VC-P1-02: Exercise concurrent reset() and processBlock() under Lookahead mode.
     setMode(suite::SafetyLimiter::Mode::Lookahead, false);
@@ -1619,6 +1647,7 @@ void testLookaheadAuxPdcAndResetRace() {
     });
     bool allFinite = true;
     juce::AudioBuffer<float> raceBuf(6, 64);
+    juce::MidiBuffer m;
     for (int i = 0; i < 160; ++i) {
         raceBuf.clear();
         m.clear();

@@ -30,24 +30,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(OpenAMSuite)
 include(CTest)
 
-# Embed unmodified roms/first_cl_061_release.mid and roms/second_cl_1024.mid cleanly into virusclassic_core
-set(BUNDLED_ROM_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/VirusClassicBundledRomData.cpp")
-add_custom_command(
-    OUTPUT "${BUNDLED_ROM_CPP}"
-    COMMAND "${CMAKE_COMMAND}"
-        "-DFIRST_MID=${CMAKE_CURRENT_SOURCE_DIR}/roms/first_cl_061_release.mid"
-        "-DSECOND_MID=${CMAKE_CURRENT_SOURCE_DIR}/roms/second_cl_1024.mid"
-        "-DOUT_CPP=${BUNDLED_ROM_CPP}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedRomMidi.cmake"
-    DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedRomMidi.cmake"
-        "${CMAKE_CURRENT_SOURCE_DIR}/roms/first_cl_061_release.mid"
-        "${CMAKE_CURRENT_SOURCE_DIR}/roms/second_cl_1024.mid"
-    COMMENT "Embedding Virus Classic OS 4.90 Build 061 firmware MIDI files"
-    VERBATIM)
-
 add_library(virusclassic_core STATIC
-    "${BUNDLED_ROM_CPP}"
     src/hw/VirusClassicRomLoader.cpp
     src/hw/Sab80c535.cpp
     src/hw/Dsp56362Virus.cpp

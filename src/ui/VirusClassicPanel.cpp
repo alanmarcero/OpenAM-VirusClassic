@@ -441,7 +441,7 @@ void VirusClassicPanel::buildTopBarControls() {
     patchBtn_.onClick = [this]() { if (cb_.onOpenBrowser) cb_.onOpenBrowser(); };
     addAndMakeVisible(patchBtn_);
 
-    romBtn_.setTooltip("Load custom Virus Classic OS 4.90 ROM or restore bundled firmware");
+    romBtn_.setTooltip("Load Virus Classic OS 4.90 ROM (.zip / .mid / .bin)");
     romBtn_.onClick = [this]() { showRomMenu(); };
     addAndMakeVisible(romBtn_);
 
@@ -503,10 +503,8 @@ void VirusClassicPanel::showRomMenu() {
     juce::PopupMenu menu;
     menu.setLookAndFeel(&laf_);
     menu.addSectionHeader(processor_.getRomSummary());
-    menu.addItem(1, "Load Custom ROM (.zip / .mid / .bin)...");
+    menu.addItem(1, "Load ROM (.zip / .mid / .bin)...");
     menu.addItem(2, "Load ROM .mid Pair (first + second)...");
-    menu.addSeparator();
-    menu.addItem(3, "Restore Bundled OS 4.90 Build 061 ROM", !processor_.isUsingBundledRom(), processor_.isUsingBundledRom());
 
     const auto area = romBtn_.getScreenBounds();
     menu.showMenuAsync(
@@ -516,7 +514,6 @@ void VirusClassicPanel::showRomMenu() {
                 return;
             if (res == 1 && safe->cb_.onLoadRomFile) safe->cb_.onLoadRomFile();
             if (res == 2 && safe->cb_.onLoadRomPair) safe->cb_.onLoadRomPair();
-            if (res == 3) safe->processor_.restoreBundledRom();
         });
 }
 
@@ -1101,13 +1098,13 @@ void VirusClassicPanel::timerCallback() {
         snap_.currentBank != next.currentBank ||
         snap_.currentProgram != next.currentProgram ||
         snap_.activeSlot != next.activeSlot ||
-        snap_.usingBundledRom != next.usingBundledRom ||
+        snap_.romValid != next.romValid ||
         lastPatchLabelSeq_ != patchLabelSeq;
     if (headerChanged) {
         snap_.currentBank = next.currentBank;
         snap_.currentProgram = next.currentProgram;
         snap_.activeSlot = next.activeSlot;
-        snap_.usingBundledRom = next.usingBundledRom;
+        snap_.romValid = next.romValid;
         lastPatchLabelSeq_ = patchLabelSeq;
         updateTopBarReadouts();
     }
@@ -1268,7 +1265,10 @@ void VirusClassicPanel::paintTopBar(juce::Graphics& g) {
     if (toastTicks_ <= 0) {
         g.setColour(Palette::kInkSoft.withAlpha(0.48f));
         g.setFont(fonts_.cond(10.5f));
-        g.drawText("OS 4.90.061  |  24V / 16-PART  |  1,024 SINGLES",
+        const char* subtitle = snap_.romValid
+            ? "OS 4.90.061  |  24V / 16-PART  |  1,024 SINGLES"
+            : "NO ROM LOADED  |  CLICK LOAD ROM OR DROP .ZIP / .MID / .BIN";
+        g.drawText(subtitle,
                    juce::Rectangle<float>(622.0f, 0.0f, 360.0f, r.getHeight()),
                    juce::Justification::centredLeft, false);
     }
@@ -1292,10 +1292,15 @@ void VirusClassicPanel::paintSiliconInspector(juce::Graphics& g, juce::Rectangle
                        juce::Justification::centredLeft, true);
             y += 23.0f;
         };
+        const char* bootState = "NO ROM";
+        if (snap_.romValid)
+            bootState = "BOOT";
+        if (snap_.booted)
+            bootState = "READY";
         row("MCU PC", "0x" + juce::String::toHexString(static_cast<int>(snap_.mcuPc)).paddedLeft('0', 4).toUpperCase());
-        row("ROM Source", snap_.usingBundledRom ? "Bundled vcl_490 (a202e443)" : "Custom ROM", Palette::kLcdCenter);
+        row("ROM Source", snap_.romValid ? processor_.getRomSourceLabel() : juce::String("No ROM loaded"), Palette::kLcdCenter);
         row("Memory", "512 KB Flash | 128 KB SRAM");
-        row("Boot / Banks", juce::String(snap_.booted ? "READY" : "BOOT") + "  |  " + juce::String(snap_.numBanks) + " Banks");
+        row("Boot / Banks", juce::String(bootState) + "  |  " + juce::String(snap_.numBanks) + " Banks");
         row("Active Slot", processor_.getCurrentPatchLabel());
         row("LCD Row 0", "[" + juce::String::fromUTF8(snap_.lcdLine0, 16) + "]", Palette::kLcdCenter);
         row("LCD Row 1", "[" + juce::String::fromUTF8(snap_.lcdLine1, 16) + "]", Palette::kLcdCenter);

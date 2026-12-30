@@ -90,7 +90,7 @@ cat > "$work/resources/welcome.html" <<EOF
 <html><head><meta charset="utf-8"></head>
 <body style="font-family: -apple-system, Helvetica, sans-serif; font-size: 13px;">
 <h2>$product $version</h2>
-<p>Installs $product by Alan Marcero with the bundled Virus Classic OS 4.90 Build 061 firmware and all 1,024 factory Single + 128 Multi presets ready to play.</p>
+<p>Installs $product by Alan Marcero (Bring Your Own Virus Classic OS 4.90 firmware ROM).</p>
 <p>Use <b>Customize</b> to select which formats to install.</p>
 </body></html>
 EOF
@@ -106,7 +106,7 @@ EOF
 
 ofl_files=("$root/fonts"/OFL-*.txt)
 [ "${#ofl_files[@]}" -gt 0 ] || { echo "no OFL-*.txt files in $root/fonts" >&2; exit 1; }
-cat "$root/LICENSE" "$root/roms/README.md" "${ofl_files[@]}" > "$work/resources/LICENSE.txt"
+cat "$root/LICENSE" "${ofl_files[@]}" > "$work/resources/LICENSE.txt"
 
 cat > "$work/distribution.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>

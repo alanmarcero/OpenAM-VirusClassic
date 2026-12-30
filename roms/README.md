@@ -1,21 +1,26 @@
-# Virus Classic OS 4.90 Build 061 Firmware Files
+# Virus Classic OS 4.90 Build 061 Firmware ROM Setup
 
-This directory contains the unmodified Standard MIDI File (`.mid`) firmware update files extracted from the `Virus_Classic490x061_INT.zip` (`SHA-1: 159240dab01f7e42eb38d4800241de51a0010998`) release:
+This repository does **not** distribute Virus Classic firmware ROM files. Supply your own legally obtained Virus Classic OS 4.90 (or compatible Virus B OS 4.90) firmware image.
 
-- `first_cl_061_release.mid` (586,862 bytes, SHA-1 `ee6da8e9d619a1d0ac5b62ac05922252d33715ce`)
-- `second_cl_1024.mid` (586,864 bytes, SHA-1 `a0e9a6f49939244e6c4f96aa0e299f1947359f82`)
+## Accepted Formats
 
-Decoded 512 KB flash image verification:
+- Official OS 4.90 archive (`Virus_Classic490x061_INT.zip` — `OS in Chunks/` is automatically ignored)
+- Standard MIDI File update pair (`first_cl_061_release.mid` + `second_cl_1024.mid`)
+- Raw decoded 512 KB (`524,288`-byte) flash image (`.bin` / `.rom`)
+
+Verified official OS 4.90 Build 061 (`vcl_490`) flash image checksums:
 - Size: `524,288` bytes
 - CRC32: `a202e443`
 - SHA-1: `33d5f4ebbacc817ab1e5dd572e8dc755f6c5e253`
 - SHA-256: `2174b100d6c36600d5fb9157a325aba4d23ff5c6364670ef33091b603f2400f4`
 - Build stamp: `[03-25-2004-13:53:10][vcl_490]`
 
-## Copyright & Licensing Exclusion
+## Loading the ROM
 
-The firmware files in this `roms/` directory are **NOT** covered by the root Mozilla Public License 2.0 (`LICENSE`). They are explicitly excluded from the repository's MPL-2.0 grant.
-
-Original firmware copyright remains with the respective hardware rights holders, who retain all rights to the Virus Classic OS 4.90 firmware image and factory preset banks.
+1. Click **`LOAD ROM`** in the top bar (or in Settings) and select your `.zip`, `.mid` pair, or `.bin` file, or drag and drop it onto the plugin window.
+2. Or place the ROM files in one of the auto-discovered folders:
+   - `~/Documents/Alan Marcero/OpenAM-VirusClassic/ROMs/`
+   - `~/Documents/OpenAM-VirusClassic/ROMs/`
+   - This local `roms/` folder when building and testing from source (git-ignored).
 
 OpenAM-VirusClassic is an independent hardware-emulated software recreation and is not affiliated with or endorsed by the original hardware manufacturer.

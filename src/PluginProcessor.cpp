@@ -91,9 +91,8 @@ void removeOwnedTempDir(const juce::File& dir) {
 
 juce::String formatRomSummary(const virusclassic::VirusClassicRomImage& rom) {
     if (!rom.valid)
-        return "No valid ROM loaded";
+        return "No Virus Classic OS 4.90 ROM loaded";
     const juce::String crcHex = juce::String::toHexString(static_cast<int>(rom.crc32)).paddedLeft('0', 8);
-    const juce::String origin = rom.bundled ? "Bundled " : "Custom ";
     static constexpr char kVendorPrefix[] = {
         '(', 'C', ')', char(0x41), char(0x43), char(0x43), char(0x45), char(0x53), char(0x53), ' ', '\0'
     };
@@ -102,7 +101,7 @@ juce::String formatRomSummary(const virusclassic::VirusClassicRomImage& rom) {
         cleanTag.erase(0, 10);
     const juce::String tag = cleanTag.empty() ? juce::String("Virus Classic OS 4.90") : juce::String(cleanTag);
     const juce::String sha = rom.sha1Hex.size() >= 12 ? juce::String(rom.sha1Hex.substr(0, 12)) : juce::String();
-    return origin + tag + " | CRC32 " + crcHex + " | SHA1 " + sha + "...";
+    return tag + " | CRC32 " + crcHex + " | SHA1 " + sha + "...";
 }
 
 bool tryGetDistinctStereoBus(juce::AudioProcessor& proc, juce::AudioBuffer<float>& buffer, int busIndex,
@@ -346,53 +345,86 @@ const std::array<uint8_t, 256>* findBundledPresetPatch(const juce::String& bankI
     return nullptr;
 }
 
-const virusclassic::VirusClassicBoard& defaultBootedBoard() {
-    static const virusclassic::VirusClassicBoard kBoard = [] {
-        virusclassic::VirusClassicBoard b;
-        b.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
-        const auto& bankA = bundledPresetBanks()[0];
-        if (!b.rom.valid || !b.isBooted() || bankA.patches.size() != 128u)
-            return b;
+juce::File getRomConfigFile() {
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("Alan Marcero")
+        .getChildFile("OpenAM-VirusClassic")
+        .getChildFile("rom-path.txt");
+}
 
-        for (int i = 0; i < 128; ++i)
-            b.writePresetBytes(0, i, bankA.patches[static_cast<size_t>(i)].data());
+void saveRomPathConfig(const juce::String& path) {
+    const auto cfg = getRomConfigFile();
+    cfg.getParentDirectory().createDirectory();
+    (void)cfg.replaceWithText(path);
+}
 
-        if (b.nvram.size() >= 0x10000u) {
-            // Remap factory Multi part bank refs from RAM A (0) to identical ROM C (2).
-            for (size_t m = 0; m < 128u; ++m) {
-                uint8_t* bankRefs = b.nvram.data() + 0x08000u + m * 256u + 32u;
-                for (size_t part = 0; part < 16u; ++part) {
-                    if (bankRefs[part] == 0u)
-                        bankRefs[part] = 2u;
-                }
+void seedAlanMBankAAndBounce(virusclassic::VirusClassicBoard& b) {
+    const auto& bankA = bundledPresetBanks()[0];
+    if (!b.rom.valid || !b.isBooted() || bankA.patches.size() != 128u)
+        return;
+
+    for (int i = 0; i < 128; ++i)
+        b.writePresetBytes(0, i, bankA.patches[static_cast<size_t>(i)].data());
+
+    if (b.nvram.size() >= 0x10000u) {
+        // Remap factory Multi part bank refs from RAM A (0) to identical ROM C (2).
+        for (size_t m = 0; m < 128u; ++m) {
+            uint8_t* bankRefs = b.nvram.data() + 0x08000u + m * 256u + 32u;
+            for (size_t part = 0; part < 16u; ++part) {
+                if (bankRefs[part] == 0u)
+                    bankRefs[part] = 2u;
             }
         }
+    }
 
-        // Bounce A001 -> A000 so OS 4.90 does not skip a same-slot PC after seeding RAM A.
-        b.setTurboMidi(true);
-        static constexpr uint8_t kSelA001[5] = { 0xB0u, 0x20u, 0x00u, 0xC0u, 0x01u };
-        static constexpr uint8_t kSelA000[5] = { 0xB0u, 0x20u, 0x00u, 0xC0u, 0x00u };
-        uint8_t eb[256]{};
-        b.pushMidiMessage(kSelA001, sizeof(kSelA001));
-        for (int waited = 0; waited < 100; waited += 10) {
-            b.runMs(10);
-            if (b.readEditBuffer(eb) &&
-                std::memcmp(eb + 240u, bankA.patches[1].data() + 240u, 10u) == 0)
-                break;
+    // Bounce A001 -> A000 so OS 4.90 does not skip a same-slot PC after seeding RAM A.
+    b.setTurboMidi(true);
+    static constexpr uint8_t kSelA001[5] = { 0xB0u, 0x20u, 0x00u, 0xC0u, 0x01u };
+    static constexpr uint8_t kSelA000[5] = { 0xB0u, 0x20u, 0x00u, 0xC0u, 0x00u };
+    uint8_t eb[256]{};
+    b.pushMidiMessage(kSelA001, sizeof(kSelA001));
+    for (int waited = 0; waited < 100; waited += 10) {
+        b.runMs(10);
+        if (b.readEditBuffer(eb) &&
+            std::memcmp(eb + 240u, bankA.patches[1].data() + 240u, 10u) == 0)
+            break;
+    }
+    b.pushMidiMessage(kSelA000, sizeof(kSelA000));
+    for (int waited = 0; waited < 250; waited += 10) {
+        b.runMs(10);
+        if (b.readEditBuffer(eb) &&
+            std::memcmp(eb + 240u, bankA.patches[0].data() + 240u, 10u) == 0) {
+            b.runMs(40); // Let OS 4.90 finish DSP upload and LCD refresh.
+            break;
         }
-        b.pushMidiMessage(kSelA000, sizeof(kSelA000));
-        for (int waited = 0; waited < 250; waited += 10) {
-            b.runMs(10);
-            if (b.readEditBuffer(eb) &&
-                std::memcmp(eb + 240u, bankA.patches[0].data() + 240u, 10u) == 0) {
-                b.runMs(40); // Let OS 4.90 finish DSP upload and LCD refresh.
-                break;
-            }
-        }
-        b.setTurboMidi(false); // Restore bundledBootedTemplate() default.
-        return b;
-    }();
-    return kBoard;
+    }
+    b.setTurboMidi(false);
+}
+
+std::unique_ptr<virusclassic::VirusClassicBoard> bootOrCloneUserRomBoard(const virusclassic::VirusClassicRomImage& img) {
+    if (!img.valid)
+        return nullptr;
+    struct BootedRomCache {
+        std::mutex mutex;
+        std::string sha256;
+        virusclassic::VirusClassicBoard board;
+        bool valid = false;
+    };
+    static BootedRomCache cache;
+    std::lock_guard<std::mutex> lk(cache.mutex);
+    if (!cache.valid || cache.sha256 != img.sha256Hex) {
+        virusclassic::VirusClassicBoard booted;
+        booted.loadRom(img);
+        if (!booted.boot(12000))
+            return nullptr;
+        seedAlanMBankAAndBounce(booted);
+        cache.board.copyStateFrom(booted);
+        cache.sha256 = img.sha256Hex;
+        cache.valid = true;
+    }
+    auto fresh = std::make_unique<virusclassic::VirusClassicBoard>();
+    fresh->copyStateFrom(cache.board);
+    return fresh;
 }
 
 } // namespace
@@ -484,25 +516,16 @@ OpenAMVirusClassicProcessor::OpenAMVirusClassicProcessor()
     lastTurboMidi_ = extSettings_.rt.turboMidi;
     midiOutWasEnabled_ = extSettings_.rt.midiOutEnabled;
 
-    // Instant-clone the lazily booted bundled Virus Classic OS 4.90 Build 061 template (~0.2 ms).
-    board_->copyStateFrom(defaultBootedBoard());
     board_->setHostSampleRate(sampleRate_);
     board_->setTurboMidi(extSettings_.rt.turboMidi);
     wireMidiOutCallback(*board_);
-    boardInMultiMode_ = (readSysRamPageCMode(*board_) != 0u);
-    romSummary_ = formatRomSummary(board_->rom);
-    romSourceLabel_ = "Bundled OS 4.90 Build 061";
-    usingBundledRom_.store(true, std::memory_order_relaxed);
-    snapshotAllBanksFromBoard(*board_);
-
+    boardInMultiMode_ = false;
     savedEditBuffer_.fill(0);
-    captureCurrentEditBuffer(savedEditBuffer_.data());
-    {
-        const ScopedParamSync sync(*this, kSyncModeAdopt);
-        const auto suppress = lastSession_.suppressMarkingDirty();
-        applyEditBufferToApvts(savedEditBuffer_.data(), false);
-        syncGlobalOutputSelectToApvts(*board_);
-    }
+    savedEditBuffer_[0] = 0x07u;
+
+    if (!loadInitialRom())
+        snapshotAllBanksFromBoard(*board_);
+
     for (size_t i = 0; i < paramRawList_.size(); ++i) {
         if (paramRawList_[i] != nullptr)
             lastSentParamVal_[i] = juce::roundToInt(paramRawList_[i]->load(std::memory_order_relaxed));
@@ -1233,6 +1256,15 @@ void OpenAMVirusClassicProcessor::publishTelemetryLocked(uint64_t dAct, uint64_t
     const auto hw = board_->captureTelemetry();
     auto& dst = snapBuf_.writeSlot();
     copyHwTelemetry(hw, dst);
+    if (!hw.romValid) {
+        static constexpr char kLine0[17] = "  NO ROM LOADED ";
+        static constexpr char kLine1[17] = " CLICK LOAD ROM ";
+        std::memcpy(dst.lcdLine0, kLine0, 17);
+        std::memcpy(dst.lcdLine1, kLine1, 17);
+        std::memcpy(dst.lcdRaw0, kLine0, 16);
+        std::memcpy(dst.lcdRaw1, kLine1, 16);
+        dst.hasLcdRaw = true;
+    }
     dst.hasEditBuffer = hw.booted && board_->readEditBuffer(dst.editBuffer);
     if (dst.hasEditBuffer)
         maskBytes7Bit(dst.editBuffer, sizeof(dst.editBuffer));
@@ -1858,6 +1890,10 @@ void OpenAMVirusClassicProcessor::clearClip() {
 
 void OpenAMVirusClassicProcessor::snapshotAllBanksFromBoard(const virusclassic::VirusClassicBoard& src) {
     std::lock_guard<std::mutex> lk(bankCacheMutex_);
+    if (!src.rom.valid) {
+        bankCacheValid_.fill(false);
+        return;
+    }
     for (int b = 0; b < kNumHwBanks; ++b) {
         uint8_t* dst = bankCache_.data() + static_cast<size_t>(b) * kBankBytes;
         bool ok = true;
@@ -1887,7 +1923,7 @@ void OpenAMVirusClassicProcessor::refreshRamBanksFromBoard() {
     bool ok = false;
     {
         const juce::SpinLock::ScopedLockType guard(boardLock_);
-        if (board_->nvram.size() >= 0x20000u) {
+        if (board_ != nullptr && board_->rom.valid && board_->nvram.size() >= 0x20000u) {
             std::memcpy(ramSnap.data(), board_->nvram.data() + 0x08000u, ramSnap.size());
             ok = true;
         }
@@ -1923,7 +1959,7 @@ bool OpenAMVirusClassicProcessor::readCachedPresetBytes(int bank0to8, int prog0t
 }
 
 bool OpenAMVirusClassicProcessor::installBootedBoard(std::unique_ptr<virusclassic::VirusClassicBoard> fresh,
-                                                     const juce::String& label, bool bundled, bool rebuildBanks) {
+                                                     const juce::String& label, bool rebuildBanks, bool showToast) {
     if (fresh == nullptr || !fresh->rom.valid || !fresh->isBooted())
         return false;
 
@@ -1976,19 +2012,21 @@ bool OpenAMVirusClassicProcessor::installBootedBoard(std::unique_ptr<virusclassi
         const juce::SpinLock::ScopedLockType eGuard(editBufLock_);
         savedEditBuffer_ = editBuf;
     }
-    usingBundledRom_.store(bundled, std::memory_order_relaxed);
+    romValid_.store(true, std::memory_order_relaxed);
     currentBank_.store(0, std::memory_order_relaxed);
     currentProgram_.store(0, std::memory_order_relaxed);
     clearUserPatchLabel();
     if (rebuildBanks)
         rebuildPatchManagerBanksInternal(false);
-    setStatusToast(bundled ? "Restored bundled OS 4.90 Build 061 ROM" : ("Loaded ROM: " + label));
-    lastSession_.markDirty();
+    if (showToast) {
+        setStatusToast("Loaded ROM: " + label);
+        lastSession_.markDirty();
+    }
     return true;
 }
 
 bool OpenAMVirusClassicProcessor::loadRomFromFileInternal(const juce::File& file, juce::String* statusOut,
-                                                          bool rebuildBanks) {
+                                                          bool rebuildBanks, bool persistPath) {
     virusclassic::VirusClassicRomImage img;
     if (!virusclassic::VirusClassicRomLoader::loadFromFile(file.getFullPathName().toStdString(), img)) {
         if (statusOut)
@@ -1996,9 +2034,8 @@ bool OpenAMVirusClassicProcessor::loadRomFromFileInternal(const juce::File& file
         setStatusToast("ROM load failed: " + juce::String(img.statusMessage));
         return false;
     }
-    auto fresh = std::make_unique<virusclassic::VirusClassicBoard>();
-    fresh->loadRom(img);
-    if (!fresh->boot(12000)) {
+    auto fresh = bootOrCloneUserRomBoard(img);
+    if (fresh == nullptr) {
         if (statusOut)
             *statusOut = "ROM failed to boot";
         setStatusToast("ROM failed to boot");
@@ -2006,15 +2043,42 @@ bool OpenAMVirusClassicProcessor::loadRomFromFileInternal(const juce::File& file
     }
     if (statusOut)
         *statusOut = img.statusMessage;
-    if (!installBootedBoard(std::move(fresh), file.getFileName(), false, rebuildBanks))
+    if (!installBootedBoard(std::move(fresh), file.getFileName(), rebuildBanks, persistPath))
         return false;
-    const juce::SpinLock::ScopedLockType tGuard(telLock_);
-    customRomPath_ = file.getFullPathName();
+    {
+        const juce::SpinLock::ScopedLockType tGuard(telLock_);
+        customRomPath_ = file.getFullPathName();
+    }
+    if (persistPath && wrapperType != wrapperType_Undefined && !suite::LastSessionState::isPluginHelperProcess())
+        saveRomPathConfig(file.getFullPathName());
     return true;
 }
 
+bool OpenAMVirusClassicProcessor::loadInitialRom() {
+    if (wrapperType != wrapperType_Undefined && !suite::LastSessionState::isPluginHelperProcess()) {
+        const auto cfg = getRomConfigFile();
+        if (cfg.existsAsFile()) {
+            const auto saved = cfg.loadFileAsString().trim();
+            if (saved.isNotEmpty() && juce::File::isAbsolutePath(saved)) {
+                const juce::File f(saved);
+                if (f.existsAsFile() && loadRomFromFileInternal(f, nullptr, false, false))
+                    return true;
+            }
+        }
+    }
+    const auto found = virusclassic::VirusClassicRomLoader::findDefaultRomPath();
+    if (!found.empty()) {
+        const juce::File f = juce::File::isAbsolutePath(found)
+                                 ? juce::File(found)
+                                 : juce::File::getCurrentWorkingDirectory().getChildFile(found);
+        if (f.existsAsFile() && loadRomFromFileInternal(f, nullptr, false, false))
+            return true;
+    }
+    return false;
+}
+
 bool OpenAMVirusClassicProcessor::loadRomFromFile(const juce::File& file, juce::String* statusOut) {
-    return loadRomFromFileInternal(file, statusOut, true);
+    return loadRomFromFileInternal(file, statusOut, true, true);
 }
 
 bool OpenAMVirusClassicProcessor::loadRomFromMidPair(const juce::File& firstMid, const juce::File& secondMid,
@@ -2027,31 +2091,23 @@ bool OpenAMVirusClassicProcessor::loadRomFromMidPair(const juce::File& firstMid,
         setStatusToast("ROM load failed: " + juce::String(img.statusMessage));
         return false;
     }
-    auto fresh = std::make_unique<virusclassic::VirusClassicBoard>();
-    fresh->loadRom(img);
-    if (!fresh->boot(12000)) {
+    auto fresh = bootOrCloneUserRomBoard(img);
+    if (fresh == nullptr) {
         if (statusOut)
             *statusOut = "ROM pair failed to boot";
+        setStatusToast("ROM pair failed to boot");
         return false;
     }
     if (statusOut)
         *statusOut = img.statusMessage;
-    if (!installBootedBoard(std::move(fresh), firstMid.getFileName(), false, true))
+    if (!installBootedBoard(std::move(fresh), firstMid.getFileName(), true, true))
         return false;
-    const juce::SpinLock::ScopedLockType tGuard(telLock_);
-    customRomPath_ = firstMid.getFullPathName();
-    return true;
-}
-
-bool OpenAMVirusClassicProcessor::restoreBundledRom(juce::String* statusOut) {
-    auto fresh = std::make_unique<virusclassic::VirusClassicBoard>();
-    fresh->copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
-    if (statusOut)
-        *statusOut = "Restored bundled OS 4.90 Build 061 ROM";
-    if (!installBootedBoard(std::move(fresh), "Bundled OS 4.90 Build 061", true, true))
-        return false;
-    const juce::SpinLock::ScopedLockType tGuard(telLock_);
-    customRomPath_.clear();
+    {
+        const juce::SpinLock::ScopedLockType tGuard(telLock_);
+        customRomPath_ = firstMid.getFullPathName();
+    }
+    if (wrapperType != wrapperType_Undefined && !suite::LastSessionState::isPluginHelperProcess())
+        saveRomPathConfig(firstMid.getFullPathName());
     return true;
 }
 
@@ -2433,7 +2489,6 @@ OpenAMVirusClassicProcessor::UiSnapshot OpenAMVirusClassicProcessor::captureUiSn
     s.currentBank = currentBank_.load(std::memory_order_relaxed);
     s.currentProgram = currentProgram_.load(std::memory_order_relaxed);
     s.activeSlot = abSlots_.activeSlot();
-    s.usingBundledRom = usingBundledRom_.load(std::memory_order_relaxed);
     if (freezeScope || snapshotFrozen_.load(std::memory_order_relaxed)) {
         for (int i = 0; i < kScopeSize; ++i)
             s.scope[static_cast<size_t>(i)] = 0.55f * std::sin(6.2831853f * 3.0f * float(i) / float(kScopeSize));
@@ -2447,6 +2502,8 @@ juce::String OpenAMVirusClassicProcessor::getCurrentPatchLabel() const {
         if (activeUserPatchName_.isNotEmpty())
             return "[USR] " + activeUserPatchName_;
     }
+    if (!romValid_.load(std::memory_order_relaxed))
+        return "[NO ROM] Click LOAD ROM";
     const int bank = std::clamp(currentBank_.load(std::memory_order_relaxed), 0, 8);
     const int prog = std::clamp(currentProgram_.load(std::memory_order_relaxed), 0, 127);
     const juce::String code = juce::String::charToString(kBankLetters[bank]) +
@@ -3126,7 +3183,7 @@ void OpenAMVirusClassicProcessor::getStateInformation(juce::MemoryBlock& destDat
     root->setAttribute("editorH", savedEditorH_.load(std::memory_order_relaxed));
     {
         const juce::SpinLock::ScopedLockType tGuard(telLock_);
-        if (!usingBundledRom_.load(std::memory_order_relaxed) && customRomPath_.isNotEmpty())
+        if (customRomPath_.isNotEmpty())
             root->setAttribute("customRomPath", customRomPath_);
         if (usingUserPatchLabel_.load(std::memory_order_acquire) && activeUserPatchName_.isNotEmpty())
             root->setAttribute("userPatchName", activeUserPatchName_);
@@ -3215,9 +3272,9 @@ void OpenAMVirusClassicProcessor::setStateInformation(const void* data, int size
         }
         const bool shouldLoadRom = romPath.isNotEmpty() &&
                                    juce::File::isAbsolutePath(romPath) &&
-                                   (usingBundledRom_.load(std::memory_order_relaxed) || romPath != curRomPath) &&
+                                   romPath != curRomPath &&
                                    juce::File(romPath).existsAsFile();
-        if (shouldLoadRom && loadRomFromFileInternal(juce::File(romPath), nullptr, false))
+        if (shouldLoadRom && loadRomFromFileInternal(juce::File(romPath), nullptr, false, false))
             needBankRebuild = true;
 
         const juce::String nvB64 = root->getStringAttribute("nvram128k");

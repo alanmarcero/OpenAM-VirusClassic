@@ -156,30 +156,23 @@ int main(int argc, char** argv) {
     std::cout << "=== OpenAM-VirusClassic ROM Decoder Tests ===\n";
     testCryptoAndSynthetic();
 
-    virusclassic::VirusClassicRomImage bundled;
-    const bool okBundled = virusclassic::VirusClassicRomLoader::loadBundledRom(bundled);
-    check(okBundled && bundled.bundled, "Bundled OS 4.90 Build 061 decoded unconditionally");
-    verifyOfficialRom(bundled, "Bundled");
+    std::string romPath = (argc > 1) ? std::string(argv[1]) : virusclassic::VirusClassicRomLoader::findDefaultRomPath();
+    if (!romPath.empty() && std::ifstream(romPath).good()) {
+        virusclassic::VirusClassicRomImage rom;
+        const bool okRom = virusclassic::VirusClassicRomLoader::loadFromFile(romPath, rom);
+        check(okRom, "External Virus Classic ROM loaded cleanly: " + romPath);
+        verifyOfficialRom(rom, "External");
 
-    // Round-trip raw 512 KB .bin buffer load.
-    virusclassic::VirusClassicRomImage fromRaw;
-    const bool okRaw = virusclassic::VirusClassicRomLoader::loadFromMemory(
-        bundled.flash.data(), bundled.flash.size(), "roundtrip.bin", fromRaw);
-    check(okRaw && fromRaw.crc32 == bundled.crc32, "Raw 512 KB .bin round-trip matches CRC32");
-
-    // Optional zip archive verification (confirms OS in Chunks/ is ignored).
-    std::string zipPath = (argc > 1) ? std::string(argv[1]) : std::string();
-    if (zipPath.empty()) {
-        const std::string def = virusclassic::VirusClassicRomLoader::findDefaultRomPath();
-        if (def.size() >= 4 && def.compare(def.size() - 4, 4, ".zip") == 0)
-            zipPath = def;
+        // Round-trip raw 512 KB .bin buffer load.
+        if (rom.valid) {
+            virusclassic::VirusClassicRomImage fromRaw;
+            const bool okRaw = virusclassic::VirusClassicRomLoader::loadFromMemory(
+                rom.flash.data(), rom.flash.size(), "roundtrip.bin", fromRaw);
+            check(okRaw && fromRaw.crc32 == rom.crc32, "Raw 512 KB .bin round-trip matches CRC32");
+        }
     }
-    if (!zipPath.empty() && std::ifstream(zipPath).good()) {
-        virusclassic::VirusClassicRomImage fromZip;
-        const bool okZip = virusclassic::VirusClassicRomLoader::loadFromFile(zipPath, fromZip);
-        check(okZip, "ZIP archive loaded cleanly while ignoring OS in Chunks/: " + zipPath);
-        verifyOfficialRom(fromZip, "ZIP");
-    }
+    if (romPath.empty() || !std::ifstream(romPath).good())
+        std::cout << "[INFO] No external Virus Classic OS 4.90 ROM provided; ran self-contained crypto/format tests only.\n";
 
     std::cout << "=== ROM Tests: " << (gFailures == 0 ? "ALL PASSED" : "FAILED")
               << " (" << gFailures << " failure(s)) ===\n";

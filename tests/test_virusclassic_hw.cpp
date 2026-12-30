@@ -528,10 +528,10 @@ void testSiliconPrimitives() {
     }
 }
 
-void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
+void testRealRomBringUp(const std::string& romPath, bool sweepAll1024, bool probePanel) {
     virusclassic::VirusClassicRomImage rom;
-    check(virusclassic::VirusClassicRomLoader::loadBundledRom(rom) && rom.valid,
-          "Loaded bundled Virus Classic OS 4.90 Build 061 ROM");
+    check(virusclassic::VirusClassicRomLoader::loadFromFile(romPath, rom) && rom.valid,
+          "Loaded Virus Classic OS 4.90 Build 061 ROM: " + romPath);
     if (!rom.valid)
         return;
 
@@ -572,6 +572,8 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
 
     // Clone cold-booted board cleanly via copyStateFrom() to verify fast instantiation (< 50 ms)
     // and keep a reverb-free board for precision MasterVolume & A4 = 440.0 Hz tuning checks.
+    virusclassic::VirusClassicBoard pristineBoard;
+    pristineBoard.copyStateFrom(board);
     virusclassic::VirusClassicBoard cleanBoard;
     const auto tc0 = std::chrono::steady_clock::now();
     cleanBoard.copyStateFrom(board);
@@ -778,7 +780,7 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
     // Regression: turboMidi=true delivers Note-On, PC 127, and 267-byte Single Dump SysEx cleanly
     {
         virusclassic::VirusClassicBoard tb;
-        tb.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+        tb.copyStateFrom(pristineBoard);
         tb.setTurboMidi(true);
         tb.setHostSampleRate(44100.0);
         const uint8_t on[3] = { 0x90u, 60u, 127u };
@@ -814,7 +816,7 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
     // Regression: MCU clock drift (~0% over 46,875 native frames = 1,000,000 machine cycles).
     {
         virusclassic::VirusClassicBoard mb;
-        mb.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+        mb.copyStateFrom(pristineBoard);
         mb.setHostSampleRate(46875.0);
         const uint64_t c0 = mb.mcu.totalCycles;
         std::vector<float> zL(46875, 0.0f), zR(46875, 0.0f);
@@ -828,7 +830,7 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
     // Regression: Stereo L/R polarity and 0-sample skew across OUT 1/2/3 plus EXT IN L->L / R->R.
     {
         virusclassic::VirusClassicBoard sb;
-        sb.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+        sb.copyStateFrom(pristineBoard);
         sb.setHostSampleRate(46875.0);
         sb.setTurboMidi(true);
         sendProgramChange(sb, 0, 127);
@@ -948,7 +950,7 @@ void testBundledRomBringUp(bool sweepAll1024, bool probePanel) {
     // live CC/SysEx edits in readEditBuffer, and boot() on lowercase edited patch without timeout.
     {
         virusclassic::VirusClassicBoard eb;
-        eb.copyStateFrom(virusclassic::VirusClassicBoard::bundledBootedTemplate());
+        eb.copyStateFrom(pristineBoard);
         std::vector<uint8_t> dumpTx;
         eb.setMidiOutCallback([&](uint8_t byte) { if (byte != 0xFEu) dumpTx.push_back(byte); });
         const uint8_t req[10] = { 0xF0u, 0x00u, 0x20u, 0x33u, 0x01u, 0x10u, 0x30u, 0x01u, 0x00u, 0xF7u };
@@ -1048,13 +1050,20 @@ int main(int argc, char** argv) {
 
     bool sweepAll = false;
     bool probePanel = false;
+    std::string romPath;
     for (int i = 1; i < argc; ++i) {
         const std::string arg(argv[i]);
-        if (arg == "--sweep-1024") sweepAll = true;
-        if (arg == "--probe-panel") probePanel = true;
+        if (arg == "--sweep-1024") { sweepAll = true; continue; }
+        if (arg == "--probe-panel") { probePanel = true; continue; }
+        if (romPath.empty()) romPath = arg;
     }
+    if (romPath.empty())
+        romPath = virusclassic::VirusClassicRomLoader::findDefaultRomPath();
 
-    testBundledRomBringUp(sweepAll, probePanel);
+    if (!romPath.empty())
+        testRealRomBringUp(romPath, sweepAll, probePanel);
+    if (romPath.empty())
+        std::cout << "[INFO] No external Virus Classic OS 4.90 ROM provided; ran self-contained silicon primitive tests only.\n";
 
     std::cout << "=== HW Tests: " << (gFailures == 0 ? "ALL PASSED" : "FAILED")
               << " (" << gFailures << " failure(s)) ===\n";

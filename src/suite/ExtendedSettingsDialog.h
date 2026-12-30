@@ -41,7 +41,6 @@ public:
         std::function<int()> getLivePdcSamples;
         std::function<juce::String()> getRomSummary;
         std::function<void()> onLoadCustomRom;
-        std::function<void()> onRestoreBundledRom;
         std::function<void()> onClose;
     };
 
@@ -748,30 +747,24 @@ private:
         page->addAndMakeVisible(rescanBtn);
         y += 38;
 
-        auto *romHdr = new juce::Label({}, "Hardware Firmware ROM (Bundled + Runtime Override):");
+        auto *romHdr = new juce::Label({}, "Hardware Firmware ROM (Bring Your Own OS 4.90 ROM):");
         romHdr->setFont(juce::FontOptions(12.5f, juce::Font::bold));
         romHdr->setBounds(12, y, 420, 20);
         page->addAndMakeVisible(romHdr);
         y += 22;
 
         romSummaryLabel_ = new juce::Label({}, cb_.getRomSummary ? cb_.getRomSummary()
-                                                                 : "Bundled Virus Classic OS 4.90 Build 061 (CRC32 a202e443)");
+                                                                 : "No Virus Classic OS 4.90 ROM loaded");
         romSummaryLabel_->setFont(juce::FontOptions(11.5f));
         romSummaryLabel_->setBounds(12, y, 700, 22);
         page->addAndMakeVisible(romSummaryLabel_);
         y += 26;
 
-        auto *loadRomBtn = new NoMenuClick<juce::TextButton>("Load Custom ROM (.zip/.mid/.bin)...");
+        auto *loadRomBtn = new NoMenuClick<juce::TextButton>("Load ROM (.zip/.mid/.bin)...");
         loadRomBtn->setBounds(12, y, 250, 26);
         loadRomBtn->setEnabled(static_cast<bool>(cb_.onLoadCustomRom));
         loadRomBtn->onClick = [this]() { if (cb_.onLoadCustomRom) cb_.onLoadCustomRom(); };
         page->addAndMakeVisible(loadRomBtn);
-
-        auto *restoreRomBtn = new NoMenuClick<juce::TextButton>("Restore Bundled OS 4.90 ROM");
-        restoreRomBtn->setBounds(272, y, 210, 26);
-        restoreRomBtn->setEnabled(static_cast<bool>(cb_.onRestoreBundledRom));
-        restoreRomBtn->onClick = [this]() { if (cb_.onRestoreBundledRom) cb_.onRestoreBundledRom(); };
-        page->addAndMakeVisible(restoreRomBtn);
 
         return page;
     }
@@ -784,7 +777,7 @@ private:
         te->setReadOnly(true);
         te->setText(
             "OPENAM-VIRUSCLASSIC QUICK-START & SHORTCUTS GUIDE\n\n"
-            "- Boots directly on the bundled Virus Classic OS 4.90 Build 061 ROM with all 1,024 Single presets (Banks A-H) and 128 Multi presets.\n"
+            "- Load your own Virus Classic OS 4.90 Build 061 ROM (.zip, .mid pair, or 512 KB .bin) via LOAD ROM or drag-and-drop to unlock all 1,024 Single presets (Banks A-H) and 128 Multi presets.\n"
             "- Double-click any knob, pitch wheel, or mod wheel to reset to its default / center value.\n"
             "- Hold Shift while dragging or scrolling for fine 0.2x high-precision adjustment.\n"
             "- Right-click or Alt-click any knob or Deep Editor control for Lock Param, CC Assignment (including Learn CC), and Value presets.\n"

@@ -27,7 +27,6 @@ struct VirusClassicRomImage {
     uint32_t dspChunkWordCount = 0;
     bool valid = false;
     bool officialVcl490 = false;
-    bool bundled = false;
 };
 
 struct FactoryPresetInfo {
@@ -41,7 +40,6 @@ struct FactoryPresetInfo {
 
 class VirusClassicRomLoader {
 public:
-    static bool loadBundledRom(VirusClassicRomImage& out);
     static bool loadFromFile(const std::string& path, VirusClassicRomImage& out);
     static bool loadFromMidPair(const std::string& firstMidPath,
                                 const std::string& secondMidPath,
