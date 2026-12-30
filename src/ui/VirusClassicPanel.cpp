@@ -765,6 +765,12 @@ juce::PopupMenu VirusClassicPanel::buildParamContextMenu(const juce::String& par
     auto& cc = processor_.midiCc();
     cc.addLockMenuItem(menu, paramId, 1);
 
+    const bool learning = cc.isLearning(paramId);
+    const int assigned = cc.assignment(paramId);
+    menu.addItem(6, learning ? "Cancel MIDI Learn" : "MIDI Learn", true, learning);
+    if (assigned >= 0)
+        menu.addItem(7, "MIDI Unlearn (CC " + juce::String(assigned) + ")");
+
     juce::PopupMenu ccSub;
     ccSub.setLookAndFeel(&laf_);
     cc.addMenuItems(ccSub, paramId, 10000);
@@ -785,7 +791,22 @@ bool VirusClassicPanel::applyParamContextMenuResult(const juce::String& paramId,
     auto& cc = processor_.midiCc();
     if (cc.applyLockMenuItem(paramId, sel, 1))
         return true;
-    if (cc.applyMenuItem(paramId, sel, 10000))
+    if (sel == 6) {
+        if (cc.isLearning(paramId)) {
+            cc.cancelLearn();
+            return true;
+        }
+        cc.startLearn(paramId, this);
+        return true;
+    }
+    if (sel == 7) {
+        if (cc.assignment(paramId) != -1) {
+            cc.assignCc(paramId, -1);
+            processor_.updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
+        }
+        return true;
+    }
+    if (cc.applyMenuItem(paramId, sel, 10000, this))
         return true;
     if (!cc.applyValueMenuItem(paramId, sel, values, 20000))
         return false;
@@ -984,6 +1005,12 @@ void VirusClassicPanel::timerCallback() {
         repaintKnob(lastLearningKnob_);
         repaintKnob(learningKnob);
         lastLearningKnob_ = learningKnob;
+    }
+    if (anyLearning != lastAnyLearning_) {
+        lastAnyLearning_ = anyLearning;
+        repaintRect(Rects::unisonZone().expanded(8.0f));
+        if (auto* parent = getParentComponent())
+            parent->repaint();
     }
 
     uint32_t swMask = 0u;

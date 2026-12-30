@@ -1,5 +1,9 @@
 # OpenAM-VirusClassic changes
 
+## 1.0.11
+- Add top-level MIDI Learn and MIDI Unlearn items to every parameter right-click menu, an in-editor MIDI Learn status and confirmation banner (Esc or click to cancel), and friendly parameter names in the footer bar while learning.
+- Allow CC 0 and CC 32 to be learned or mapped even when Ignore Program Change is enabled (bypassing Bank Select when consumed) while ignoring Channel Mode Messages (CC 120-127) during MIDI Learn.
+
 ## 1.0.10
 - Removed firmware ROM files from the repository and release builds (bring your own Virus Classic OS 4.90 `.zip`, `.mid` pair, or 512 KB `.bin` ROM via `LOAD ROM`, drag-and-drop, or the `ROMs` folder).
 

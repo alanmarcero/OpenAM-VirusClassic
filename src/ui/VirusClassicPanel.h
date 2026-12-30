@@ -49,7 +49,7 @@ public:
     void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
     void setReducedMotion(bool reduced) noexcept { reducedMotion_ = reduced; }
 
-    // Unified right-click / Alt-click 3-item menu ("Lock Param", "CC Assignment", "Value")
+    // Unified right-click / Alt-click parameter menu ("Lock Param", "MIDI Learn", "CC Assignment", "Value")
     static bool isMenuTrigger(const juce::MouseEvent& e) noexcept {
         return e.mods.isPopupMenu() || e.mods.isAltDown();
     }
@@ -202,6 +202,7 @@ private:
     bool lastUnisonOn_ = false;
     int lastUnisonModel_ = -1;
     int lastLearningKnob_ = -1;
+    bool lastAnyLearning_ = false;
     uint32_t lastSwitchDownMask_ = 0u;
     std::array<bool, 128> qwertyHeld_{};
     int toastTicks_ = 0;

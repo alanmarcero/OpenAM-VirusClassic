@@ -1203,14 +1203,9 @@ void OpenAMVirusClassicProcessor::handleIncomingMidiOnAudioThread(const juce::Mi
         if (msg.isController()) {
             const int cc = msg.getControllerNumber();
             const int rawVal = msg.getControllerValue();
-            if (rt.ignoreProgramChange && (cc == 0 || cc == 32))
-                continue;
             const int effVal = (cc == 64 && rt.sustainInverted)
                                    ? (127 - std::clamp(rawVal, 0, 127))
                                    : rawVal;
-            midiCc_.applyCc(cc, effVal);
-            if (cc == 1)
-                modWheelNow.store(static_cast<float>(effVal) / 127.0f, std::memory_order_relaxed);
             if (cc == 121) {
                 pitchBendNow.store(0.0f, std::memory_order_relaxed);
                 modWheelNow.store(0.0f, std::memory_order_relaxed);
@@ -1225,6 +1220,14 @@ void OpenAMVirusClassicProcessor::handleIncomingMidiOnAudioThread(const juce::Mi
                 const uint8_t cc64[3] = { static_cast<uint8_t>(0xB0u | midiCh), 64u, 0u };
                 board_->pushMidiMessage(cc64, 3);
             }
+            const bool isBankCc = (cc == 0 || cc == 32);
+            const bool allowCc = (cc != 120 && cc != 121 && cc != 123)
+                                 && (!isBankCc || !rt.ignoreProgramChange || midiCc_.isLearning() || midiCc_.hasMapping(cc));
+            const bool ccConsumed = allowCc && midiCc_.applyCc(cc, effVal);
+            if (ccConsumed || (isBankCc && rt.ignoreProgramChange))
+                continue;
+            if (cc == 1)
+                modWheelNow.store(static_cast<float>(effVal) / 127.0f, std::memory_order_relaxed);
             if (cc == 32 && effVal >= 0 && effVal < 8)
                 currentBank_.store(effVal, std::memory_order_relaxed);
             if (cc == 64 && rt.sustainInverted) {

@@ -148,6 +148,14 @@ void OpenAMVirusClassicEditor::paint(juce::Graphics& g) {
     g.fillRect(footer);
     g.setColour(virusclassic::ui::Palette::kTopBarBorder);
     g.fillRect(footer.getX(), footer.getY(), footer.getWidth(), 1);
+    if (processor_.midiCc().isLearning()) {
+        g.setColour(juce::Colour(0xFFFFB347u));
+        g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+        g.drawText("MIDI LEARN: " + processor_.midiCc().learningDisplayName()
+                       + " - move any MIDI CC (Esc or click banner to cancel)",
+                   footer.reduced(10, 1).withTrimmedRight(80),
+                   juce::Justification::centredLeft, true);
+    }
     g.setColour(virusclassic::ui::Palette::kInkSoft.withAlpha(0.68f));
     g.setFont(juce::FontOptions(11.5f));
     g.drawText("v" JucePlugin_VersionString,
@@ -479,6 +487,10 @@ bool OpenAMVirusClassicEditor::keyPressed(const juce::KeyPress& key) {
     const bool overlayOpen = (patchBrowser_ != nullptr && patchBrowser_->isVisible()) ||
                              (settingsDialog_ != nullptr && settingsDialog_->isVisible());
     if (key == juce::KeyPress::escapeKey) {
+        if (processor_.midiCc().isLearning()) {
+            processor_.midiCc().cancelLearn();
+            return true;
+        }
         stopAuditionAndPerformance();
         if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
             patchBrowser_->setVisible(false);

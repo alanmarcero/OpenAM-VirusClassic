@@ -179,12 +179,23 @@ void testContextMenuAndGestures() {
     std::vector<juce::String> labels;
     while (it.next())
         labels.push_back(it.getItem().text);
-    check(labels.size() == 3, "Context menu has exact 3 top-level items");
-    if (labels.size() == 3) {
+    check(labels.size() == 4, "Context menu has exact 4 top-level items when unassigned");
+    if (labels.size() == 4) {
         check(labels[0] == "Lock Param", "Menu item 0 is Lock Param");
-        check(labels[1] == "CC Assignment", "Menu item 1 is CC Assignment");
-        check(labels[2] == "Value", "Menu item 2 is Value");
+        check(labels[1] == "MIDI Learn", "Menu item 1 is MIDI Learn");
+        check(labels[2] == "CC Assignment", "Menu item 2 is CC Assignment");
+        check(labels[3] == "Value", "Menu item 3 is Value");
     }
+    proc.midiCc().assignCc("cutoff1", 74);
+    std::vector<float> assignedVals;
+    auto assignedMenu = ed->panel().buildParamContextMenu("cutoff1", assignedVals);
+    juce::PopupMenu::MenuItemIterator itA(assignedMenu);
+    std::vector<juce::String> assignedLabels;
+    while (itA.next())
+        assignedLabels.push_back(itA.getItem().text);
+    check(assignedLabels.size() == 5 && assignedLabels[2] == "MIDI Unlearn (CC 74)",
+          "Assigned context menu includes MIDI Unlearn (CC 74) below MIDI Learn");
+    proc.midiCc().assignCc("cutoff1", -1);
     check(!vals.empty(), "Value submenu populated");
     for (const auto& l : labels) {
         check(!l.contains("Lock Master") && !l.contains("(Locked)"), "No forbidden Lock Master or (Locked) text");
@@ -1685,6 +1696,84 @@ void testLookaheadAuxPdcAndResetRace() {
     check(loudPeak <= 0.96606f && loudPeak > 0.9f, "SoftClip holds a +6 dBFS sine at or below the -0.3 dB ceiling");
 }
 
+void testMidiLearnFlow() {
+    OpenAMVirusClassicProcessor proc;
+    proc.prepareToPlay(48000.0, 128);
+    std::unique_ptr<OpenAMVirusClassicEditor> ed(static_cast<OpenAMVirusClassicEditor*>(proc.createEditor()));
+    auto& panel = ed->panel();
+
+    auto ext = proc.getExtendedSettings();
+    ext.rt.ignoreProgramChange = true;
+    proc.applyExtendedSettings(ext);
+
+    const int childrenBefore = ed->getNumChildComponents();
+    std::vector<float> vals;
+    (void)panel.buildParamContextMenu("cutoff1", vals);
+    check(panel.applyParamContextMenuResult("cutoff1", {}, 6, vals),
+          "Menu item 6 arms MIDI Learn");
+    check(proc.midiCc().isLearning("cutoff1"), "cutoff1 is armed for MIDI Learn");
+    check(proc.midiCc().learningDisplayName().isNotEmpty()
+              && proc.midiCc().learningDisplayName() != "cutoff1",
+          "learningDisplayName() returns friendly display name");
+    check(ed->getNumChildComponents() == childrenBefore + 1,
+          "MIDI Learn attaches LearnBanner to AudioProcessorEditor");
+
+    // Menu shows Cancel MIDI Learn while armed
+    auto learningMenu = panel.buildParamContextMenu("cutoff1", vals);
+    juce::PopupMenu::MenuItemIterator itL(learningMenu);
+    std::vector<juce::String> learnLabels;
+    while (itL.next())
+        learnLabels.push_back(itL.getItem().text);
+    check(learnLabels.size() >= 2 && learnLabels[1] == "Cancel MIDI Learn",
+          "Armed parameter menu labels item 6 as Cancel MIDI Learn");
+
+    // CC 120/121/123/124 must never hijack armed MIDI Learn
+    juce::MidiBuffer modeMsgs;
+    modeMsgs.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 0);
+    modeMsgs.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 16);
+    modeMsgs.addEvent(juce::MidiMessage::controllerEvent(1, 123, 0), 32);
+    modeMsgs.addEvent(juce::MidiMessage::controllerEvent(1, 124, 0), 48);
+    pumpBlock(proc, &modeMsgs);
+    check(proc.midiCc().isLearning("cutoff1") && proc.midiCc().assignment("cutoff1") == -1,
+          "CC 120/121/123/124 ignored during armed MIDI Learn");
+
+    // CC 74 captured through processBlock and immediately applied
+    juce::MidiBuffer cc74;
+    cc74.addEvent(juce::MidiMessage::controllerEvent(1, 74, 96), 8);
+    pumpBlock(proc, &cc74);
+    check(!proc.midiCc().isLearning() && proc.midiCc().assignment("cutoff1") == 74,
+          "CC 74 captured onto cutoff1 through processBlock");
+    check(juce::roundToInt(proc.midiCc().valueFor("cutoff1")) == 96,
+          "Captured CC 74 immediately applies value 96 to cutoff1");
+    check(proc.midiCc().flushHostNotification(), "flushHostNotification() fires once after learn");
+    check(!proc.midiCc().flushHostNotification(), "flushHostNotification() resets after flush");
+
+    // CC 0 and CC 32 are learnable even when ignoreProgramChange is true
+    proc.midiCc().startLearn("resonance1", &panel);
+    juce::MidiBuffer cc0;
+    cc0.addEvent(juce::MidiMessage::controllerEvent(1, 0, 80), 4);
+    pumpBlock(proc, &cc0);
+    check(!proc.midiCc().isLearning() && proc.midiCc().assignment("resonance1") == 0
+              && juce::roundToInt(proc.midiCc().valueFor("resonance1")) == 80,
+          "CC 0 captured and applied while ignoreProgramChange is enabled");
+    (void)proc.midiCc().flushHostNotification();
+
+    // Unlearn via menu item 7 clears assignment and restores host value
+    check(panel.applyParamContextMenuResult("cutoff1", {}, 7, vals),
+          "Menu item 7 unlearns cutoff1");
+    check(proc.midiCc().assignment("cutoff1") == -1, "cutoff1 unassigned after menu item 7");
+    proc.midiCc().assignCc("resonance1", -1);
+
+    // Esc cancels armed MIDI Learn and dismisses LearnBanner
+    proc.midiCc().startLearn("cutoff1", &panel);
+    check(proc.midiCc().isLearning("cutoff1"), "cutoff1 re-armed for Esc cancel test");
+    check(ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)),
+          "Esc handled while MIDI Learn is active");
+    check(!proc.midiCc().isLearning(), "Esc cancels active MIDI Learn");
+    check(ed->getNumChildComponents() == childrenBefore,
+          "Cancelling MIDI Learn dismisses LearnBanner");
+}
+
 } // namespace
 
 int main() {
@@ -1693,6 +1782,7 @@ int main() {
     testQwertyMapAndModifiers();
     testWheelsAndPanic();
     testContextMenuAndGestures();
+    testMidiLearnFlow();
     testParamLockingSysexAndStateRoundTrip();
     testOs490ParamsDeepEditAndUserBanks();
     testReviewFixups();
